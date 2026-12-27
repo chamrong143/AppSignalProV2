@@ -4361,10 +4361,12 @@ let prev = 0, side = 1;
 for (let k = 1; k < L.length && rows.length < 3e6; k++) {
 const r = L[k].split(sep), t = ts(r); if (!isFinite(t)) continue;
 const bid = iB >= 0 ? +r[iB] : NaN, ask = iA >= 0 ? +r[iA] : NaN; let p = iP >= 0 ? +r[iP] : NaN; if (!(p > 0)) p = isFinite(bid) && isFinite(ask) ? (bid + ask) / 2 : (isFinite(bid) ? bid : ask); if (!(p > 0)) continue;
-const v = iV >= 0 && +r[iV] > 0 ? +r[iV] : 1; let sd;
-if (iS >= 0) { const q = String(r[iS]).trim().toLowerCase(); sd = (q === 'b' || q === 'buy' || q === '1' || q === 'ask') ? 1 : (q === 's' || q === 'sell' || q === '-1' || q === 'bid') ? -1 : 0; }
-else if (isFinite(ask) && p >= ask && ask > 0) sd = 1; else if (isFinite(bid) && p <= bid && bid > 0) sd = -1; else sd = 0;
-if (!sd) sd = p > prev ? 1 : p < prev ? -1 : side; side = sd; prev = p; rows.push({ t, p, v, s: sd });
+const v = iV >= 0 && +r[iV] > 0 ? +r[iV] : 1; let sd, sideSource = 'tick-rule';
+if (iS >= 0) { const q = String(r[iS]).trim().toLowerCase(); sd = (q === 'b' || q === 'buy' || q === '1' || q === 'ask') ? 1 : (q === 's' || q === 'sell' || q === '-1' || q === 'bid') ? -1 : 0; if (sd) sideSource = 'declared-side'; }
+else if (isFinite(ask) && p >= ask && ask > 0) { sd = 1; sideSource = 'quote-classified'; }
+else if (isFinite(bid) && p <= bid && bid > 0) { sd = -1; sideSource = 'quote-classified'; }
+else sd = 0;
+if (!sd) sd = p > prev ? 1 : p < prev ? -1 : side; side = sd; prev = p; rows.push({ t, p, v, s: sd, sideSource });
 }
 if (rows.length < 10) throw new Error('អានទិន្នន័យ tick មិនបាន (ត្រូវការ time + price/bid/ask)'); rows.sort((a, b) => a.t - b.t); return { kind: 'ticks', rows };
 }
@@ -4389,7 +4391,7 @@ const k0 = Math.floor(lo / bh), B = Math.floor(hi / bh) - k0 + 1, tot = new Arra
 for (const [b, r] of m) { const k = b - k0; if (k < 0 || k >= B) continue; tot[k] = r.a + r.b; up[k] = r.a; all += tot[k]; }
 if (!all) return null; let poc = 0; tot.forEach((v, k) => { if (v > tot[poc]) poc = k; }); const max = tot[poc];
 let a = poc, b = poc, va = tot[poc]; while (va < all * .7 && (a > 0 || b < B - 1)) { const u = b < B - 1 ? tot[b + 1] : -1, d = a > 0 ? tot[a - 1] : -1; if (u >= d) { b++; va += u; } else { a--; va += d; } }
-const base = k0 * bh; return { B, tot, up, max, lo: base, bh, a, b, poc, pocP: base + (poc + .5) * bh, vah: base + (b + 1) * bh, val: base + a * bh, real: true };
+const base = k0 * bh; return { B, tot, up, max, lo: base, bh, a, b, poc, pocP: base + (poc + .5) * bh, vah: base + (b + 1) * bh, val: base + a * bh, real: !!RT.ticks, estimated: !RT.ticks && !!RT.ohlcv, source: RT.ticks ? 'tick-trades' : (RT.ohlcv ? 'ohlcv-distribution' : 'unknown') };
 }
 const BN = {
 on: (SYM.id === 'XAU' || SYM.id === 'BTC') ? store.get('bn_on', 1) : 0,
@@ -4488,7 +4490,7 @@ BN.lastAggId = id;
 const job = async k => {
 const from = Math.max(0, id - 1000 * (k + 1) + 1);
 const a = await bnJ(`/aggTrades?symbol=${BN.sym}&fromId=${from}&limit=1000`);
-for (const x of a) out.push({ t: +x.T, p: +x.p, v: +x.q, s: x.m ? -1 : 1, a: +x.a });
+for (const x of a) out.push({ t: +x.T, p: +x.p, v: +x.q, s: x.m ? -1 : 1, a: +x.a, sideSource: 'binance-maker-flag', venue: 'Binance', symbol: BN.sym });
 };
 let next = 0;
 const run = async () => { while (next < pages) { const k = next++; await job(k); } };
@@ -4520,7 +4522,7 @@ changed = true;
 if (Array.isArray(tr) && tr.length) {
 if (!RT.ticks) RT.ticks = [];
 for (const x of tr) {
-const tk = { t: +x.T, p: +x.p - BN.off, v: +x.q, s: x.m ? -1 : 1, a: +x.a };
+const tk = { t: +x.T, p: +x.p - BN.off, v: +x.q, s: x.m ? -1 : 1, a: +x.a, sideSource: 'binance-maker-flag', venue: 'Binance', symbol: BN.sym };
 if (tk.a > BN.lastAggId) BN.lastAggId = tk.a;
 if (tk.p > 0) {
 RT.ticks.push(tk);
@@ -8445,7 +8447,10 @@ function ofEntryGate(c, ci, dir, a) {
   try {
     const st = Math.max(0, ci - 16), M = ofBarMetrics(c, st, Math.min(c.length, ci + 1), a);
     if (!M || !M.bars || M.bars.length < 3) return out;
-    out.hasReal = M.realCnt > 0;
+    const _csvRecent = (typeof RT !== 'undefined' && RT.src === 'CSV' && Array.isArray(RT.ticks)) ? RT.ticks.slice(-1000) : [];
+    const _csvTickRuleOnly = _csvRecent.length > 0 && _csvRecent.every(t => !t.sideSource || t.sideSource === 'tick-rule');
+    // Tick-rule uptick/downtick classification is an estimate, not aggressor-side order flow.
+    out.hasReal = M.realCnt > 0 && !_csvTickRuleOnly;
     const bars = M.bars, curB = bars[bars.length - 1], prevB = bars[bars.length - 2];
     const avgV = bars.reduce((s, b) => s + (b.tot || 0), 0) / Math.max(1, bars.length);
     // 1. CVD 3-bar slope & recent Delta alignment
@@ -8464,8 +8469,8 @@ function ofEntryGate(c, ci, dir, a) {
           if (dir === 1 && c[j].c < lv - 0.15 * a) { mit = true; break; }
           if (dir === -1 && c[j].c > lv + 0.15 * a) { mit = true; break; }
         }
-        if (!mit) out.stkLevels.push(lv);
-        if (b.i >= ci - 2) out.stkBoost = true;
+        if (out.hasReal && !mit) out.stkLevels.push(lv);
+        if (out.hasReal && b.i >= ci - 2) out.stkBoost = true;
       }
     }
     // 3. Trap / Exhaustion Guard against entry direction
@@ -13898,19 +13903,39 @@ header.top{
 
   // v6.61: True Multi-Timeframe (4x) candle synthesis for HTF Order Flow & Dealing Range
   function buildHTF(c, ci, group = 4) {
+    // Build synthetic HTF candles on epoch-aligned time buckets. The previous
+    // rolling-index grouping could shift HTF boundaries whenever ci changed.
     const out = [];
-    const st = Math.max(0, ci - 160);
-    for (let k = st; k <= ci; k += group) {
-      const slice = c.slice(k, Math.min(ci + 1, k + group));
-      if (!slice.length) continue;
-      out.push({
-        t: slice[0].t,
-        o: slice[0].o,
-        h: Math.max(...slice.map(q => q.h)),
-        l: Math.min(...slice.map(q => q.l)),
-        c: slice[slice.length - 1].c
-      });
+    if (!Array.isArray(c) || ci < 0 || !c[ci]) return out;
+    const st = Math.max(0, ci - 240);
+    const diffs = [];
+    for (let i = Math.max(1, ci - 40); i <= ci; i++) {
+      const d = c[i].t - c[i - 1].t;
+      if (Number.isFinite(d) && d > 0) diffs.push(d);
     }
+    diffs.sort((a, b) => a - b);
+    const baseMs = diffs.length ? diffs[Math.floor(diffs.length / 2)] : 15 * 60000;
+    const bucketMs = Math.max(baseMs, baseMs * Math.max(1, Math.floor(group) || 1));
+    let cur = null, curKey = null;
+    for (let k = st; k <= ci; k++) {
+      const q = c[k];
+      if (!q || !Number.isFinite(q.t) || ![q.o, q.h, q.l, q.c].every(Number.isFinite)) continue;
+      const key = Math.floor(q.t / bucketMs);
+      if (key !== curKey) {
+        if (cur) out.push(cur);
+        curKey = key;
+        cur = { t: key * bucketMs, o: q.o, h: q.h, l: q.l, c: q.c, n: 1, complete: false };
+      } else {
+        cur.h = Math.max(cur.h, q.h);
+        cur.l = Math.min(cur.l, q.l);
+        cur.c = q.c;
+        cur.n++;
+      }
+    }
+    if (cur) out.push(cur);
+    // A bucket is complete only when the source timeframe has elapsed.
+    const endT = c[ci].t + baseMs;
+    for (const q of out) q.complete = q.t + bucketMs <= endT;
     return out;
   }
 
@@ -13953,7 +13978,7 @@ header.top{
       if (d.l > a.h && (d.l - a.h) >= 0.12 * atr) {
         const lo = a.h, hi = d.l, mid = (lo + hi) * 0.5;
         let mitigated = false, inverted = false, invIdx = -1;
-        for (let k = i + 1; k < to; k++) {
+        for (let k = i + 1; k <= to; k++) {
           if (c[k].c < lo) { inverted = true; invIdx = k; break; }
           if (c[k].l <= mid) mitigated = true;
         }
@@ -13962,7 +13987,7 @@ header.top{
       if (d.h < a.l && (a.l - d.h) >= 0.12 * atr) {
         const lo = d.h, hi = a.l, mid = (lo + hi) * 0.5;
         let mitigated = false, inverted = false, invIdx = -1;
-        for (let k = i + 1; k < to; k++) {
+        for (let k = i + 1; k <= to; k++) {
           if (c[k].c > hi) { inverted = true; invIdx = k; break; }
           if (c[k].h >= mid) mitigated = true;
         }
@@ -13979,7 +14004,7 @@ header.top{
       const x = c[i], nx = c[i + 1], move = nx.c - nx.o;
       if (x.c < x.o && move > 0.72 * atr && nx.c > x.h && isDispCandle(nx, atr)) {
         let tapped = false, broken = false, brkIdx = -1;
-        for (let k = i + 2; k < to; k++) {
+        for (let k = i + 2; k <= to; k++) {
           if (c[k].c < x.l) { broken = true; brkIdx = k; break; }
           if (c[k].l <= (x.l + x.h) * 0.5) tapped = true;
         }
@@ -13987,7 +14012,7 @@ header.top{
       }
       if (x.c > x.o && move < -0.72 * atr && nx.c < x.l && isDispCandle(nx, atr)) {
         let tapped = false, broken = false, brkIdx = -1;
-        for (let k = i + 2; k < to; k++) {
+        for (let k = i + 2; k <= to; k++) {
           if (c[k].c > x.h) { broken = true; brkIdx = k; break; }
           if (c[k].h >= (x.l + x.h) * 0.5) tapped = true;
         }
@@ -14464,10 +14489,10 @@ header.top{
           const hitTP = s.dir === 1 ? q.h >= s.tp1 : q.l <= s.tp1;
           const fill = s.dir === 1 ? q.l <= s.entry : q.h >= s.entry;
           if ((hitSL || hitTP) && !fill) { missed++; break; }
-          if (fill) { filled = true; continue; }
-          continue;
+          if (fill) filled = true;
+          else continue;
         }
-        // Filled trade: conservative SL-first evaluation inside each bar
+        // Filled trade: conservative SL-first evaluation, including the fill bar.
         if (s.dir === 1) {
           if (q.l <= s.sl) { hit = -1; tradeR = -1.0; break; }
           if (q.h >= s.tp1) { hit = 1; tradeR = Math.max(0.5, Number(s.tp1R) || 1.2); break; }
@@ -14923,6 +14948,1104 @@ header.top{
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => renderIctSignal(true));
   else renderIctSignal(true);
+})();
+</script>
+
+<script id="gve-engine-upgrade-b1">
+(() => {
+  'use strict';
+  const VERSION = 'B.1.0';
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  function classify() {
+    const rt = (typeof RT !== 'undefined' ? RT : null), bn = (typeof BN !== 'undefined' ? BN : null), sym = (typeof SYM !== 'undefined' ? SYM : null);
+    const ticks = rt && Array.isArray(rt.ticks) ? rt.ticks : [];
+    const hasTicks = ticks.length > 0;
+    const hasOHLCV = !!(rt && Array.isArray(rt.ohlcv) && rt.ohlcv.length);
+    const isXau = !sym || sym.id === 'XAU';
+    let kind = 'none', label = 'No verified order-flow feed', note = 'Order Flow ត្រូវបានប៉ាន់ស្មានពី OHLC ឬមិនទាន់មានទិន្នន័យ';
+    if (hasTicks && bn && bn.started && String(rt.src || '').toLowerCase().includes('binance')) {
+      kind = 'exchange-trades-proxy';
+      label = 'Binance exchange trades · proxy';
+      note = isXau ? 'ទិន្នន័យពិតពី Binance venue ប៉ុន្តែមិនមែន XAU/USD spot ឬ COMEX GC' : 'Exchange trades ពិតសម្រាប់ទីផ្សារដែលបានជ្រើស';
+    } else if (hasTicks && rt.src === 'CSV') {
+      const sideKinds = new Set(ticks.slice(-500).map(t => t.sideSource || 'unknown'));
+      const explicit = sideKinds.has('declared-side') || sideKinds.has('quote-classified') || sideKinds.has('binance-maker-flag');
+      kind = explicit ? 'csv-side-classified-unverified' : 'csv-tick-rule-estimate';
+      label = explicit ? 'CSV ticks · side classified (unverified)' : 'CSV ticks · tick-rule estimate';
+      note = explicit ? 'CSV side មានការបញ្ជាក់ ប៉ុន្តែត្រូវផ្ទៀងផ្ទាត់ Symbol, Venue និង contract' : 'Side ត្រូវបានប៉ាន់ស្មានតាម uptick/downtick មិនមែន Aggressor Delta ពិត';
+    } else if (hasOHLCV) {
+      kind = 'ohlcv-estimated'; label = 'OHLCV · estimated order flow';
+      note = 'OHLCV មិនមាន Bid × Ask trade classification ទេ';
+    } else if (rt && rt.bars && rt.bars.size) {
+      kind = 'exchange-bars-proxy'; label = 'Exchange bar volume · proxy';
+      note = 'Taker Buy Volume អាចជួយប៉ាន់ស្មាន Delta របស់ Exchange ប៉ុណ្ណោះ';
+    }
+    return { version: VERSION, kind, label, note, tickCount: ticks.length, hasOHLCV, source: rt && rt.src || '—', venue: bn && bn.label || '—', symbol: bn && bn.sym || '—', offset: bn && Number.isFinite(+bn.off) ? +bn.off : null, timestamp: Date.now(), directXauSpot: false };
+  }
+  function mount() {
+    const target = document.getElementById('rt-st');
+    if (!target || document.getElementById('gve-of-integrity')) return;
+    const chip = document.createElement('div');
+    chip.id = 'gve-of-integrity';
+    chip.setAttribute('role','status');
+    chip.style.cssText = 'margin-top:6px;padding:7px 9px;border:1px solid var(--line,#334155);border-radius:9px;background:var(--surface2,rgba(15,23,42,.35));font-size:11px;line-height:1.45;color:var(--mut,#94a3b8)';
+    target.insertAdjacentElement('afterend', chip);
+    refresh();
+  }
+  function refresh() {
+    const el = document.getElementById('gve-of-integrity');
+    if (!el) return;
+    const d = classify();
+    el.innerHTML = '<b style="color:var(--ink,#e2e8f0)">Order Flow Data Integrity · ' + esc(d.label) + '</b><div>' + esc(d.note) + '</div>';
+    el.dataset.kind = d.kind;
+    el.title = 'Engine ' + VERSION + ' · ' + d.kind + ' · ' + d.tickCount + ' ticks';
+  }
+  window.GVE_ENGINE_HEALTH = classify;
+  window.GVE_ENGINE_VERSION = VERSION;
+  window.GVE_ENGINE_REFRESH = refresh;
+  const start = () => { mount(); refresh(); };
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start, { once:true }); else start();
+  setInterval(refresh, 5000);
+  const oldLoad = window.rtLoad;
+  if (typeof oldLoad === 'function') window.rtLoad = function(...args) { const r = oldLoad.apply(this,args); setTimeout(refresh,0); return r; };
+  const oldClear = window.rtClear;
+  if (typeof oldClear === 'function') window.rtClear = function(...args) { const r = oldClear.apply(this,args); setTimeout(refresh,0); return r; };
+})();
+</script>
+
+<script id="gve-orderflow-intelligence-b2">
+(() => {
+  'use strict';
+  const VERSION = 'B.2.0';
+  const $ = id => document.getElementById(id);
+  const finite = Number.isFinite;
+  const clamp = (x,a,b) => Math.max(a,Math.min(b,x));
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const nfmt = v => finite(v) ? (Math.abs(v)>=1000 ? v.toFixed(0) : v.toFixed(2)) : '—';
+
+  function classifyFeed(ticks, rt, bn) {
+    const sample = ticks.slice(-1000);
+    const sources = new Set(sample.map(t => t && t.sideSource || 'unknown'));
+    const declared = sources.has('declared-side');
+    const quote = sources.has('quote-classified');
+    const maker = sources.has('binance-maker-flag');
+    const onlyTickRule = sample.length > 0 && sample.every(t => !t.sideSource || t.sideSource === 'tick-rule');
+    let tier = 'estimated', label = 'Estimated / unverified';
+    if (maker && bn && bn.started) { tier = 'exchange-aggressor-proxy'; label = 'Exchange aggressor-side proxy'; }
+    else if (declared || quote) { tier = 'classified-unverified'; label = 'Side-classified ticks · verify source'; }
+    else if (onlyTickRule) { tier = 'tick-rule-estimate'; label = 'Tick-rule estimate'; }
+    else if (sample.length) { tier = 'unknown-side'; label = 'Unknown trade-side classification'; }
+    return {tier,label,declared,quote,maker,onlyTickRule};
+  }
+
+  function analyze(ticks, opts={}) {
+    if (!Array.isArray(ticks) || ticks.length < 10) return {ready:false, reason:'Need at least 10 ticks'};
+    const rows = ticks.slice(-3000).filter(t => t && finite(+t.t) && finite(+t.p) && +t.p>0 && finite(+t.v) && +t.v>0 && (+t.s===1 || +t.s===-1));
+    if (rows.length < 10) return {ready:false,reason:'Not enough valid classified ticks'};
+    const feed = classifyFeed(rows, opts.rt||{}, opts.bn||{});
+    let buy=0,sell=0,unknown=0;
+    const bins = new Map();
+    const tickSize = Math.max(+(opts.tickSize||0.1), 0.000001);
+    for (const t of rows) {
+      const v=+t.v, side=+t.s;
+      if (side>0) buy+=v; else if(side<0) sell+=v; else unknown+=v;
+      const k=Math.round(+t.p/tickSize);
+      const b=bins.get(k)||{buy:0,sell:0};
+      if(side>0)b.buy+=v; else if(side<0)b.sell+=v;
+      bins.set(k,b);
+    }
+    const total=buy+sell, delta=buy-sell, deltaPct=total?100*delta/total:0;
+    const mid=Math.floor(rows.length/2), first=rows[0], last=rows[rows.length-1];
+    const priceChange=+last.p-+first.p;
+    const halfDelta=rows.slice(0,mid).reduce((a,t)=>a+(+t.s)*(+t.v),0);
+    const secondDelta=rows.slice(mid).reduce((a,t)=>a+(+t.s)*(+t.v),0);
+    const divBull=priceChange<0 && secondDelta>Math.max(0,Math.abs(halfDelta)*0.15);
+    const divBear=priceChange>0 && secondDelta< -Math.max(0,Math.abs(halfDelta)*0.15);
+    const keys=[...bins.keys()].sort((a,b)=>a-b);
+    let buyImb=0,sellImb=0,maxBuyRatio=0,maxSellRatio=0;
+    for(let i=1;i<keys.length;i++){
+      const lower=bins.get(keys[i-1]), upper=bins.get(keys[i]);
+      const br=upper.buy/Math.max(lower.sell,1e-9);
+      const sr=lower.sell/Math.max(upper.buy,1e-9);
+      if(upper.buy>=3*lower.sell && upper.buy>0){buyImb++;maxBuyRatio=Math.max(maxBuyRatio,br);}
+      if(lower.sell>=3*upper.buy && lower.sell>0){sellImb++;maxSellRatio=Math.max(maxSellRatio,sr);}
+    }
+    const range=Math.max(...rows.map(t=>+t.p))-Math.min(...rows.map(t=>+t.p));
+    const normalizedMove=range?Math.abs(priceChange)/range:0;
+    const absorptionBuy=deltaPct>=25 && priceChange<=0 && normalizedMove<0.25;
+    const absorptionSell=deltaPct<=-25 && priceChange>=0 && normalizedMove<0.25;
+    const recent=rows.slice(-Math.max(5,Math.floor(rows.length/4)));
+    const recentDelta=recent.reduce((a,t)=>a+(+t.s)*(+t.v),0);
+    const prior=rows.slice(0,rows.length-recent.length);
+    const priorDelta=prior.reduce((a,t)=>a+(+t.s)*(+t.v),0);
+    const deltaFlip=(priorDelta*recentDelta<0 && Math.abs(recentDelta)>Math.abs(priorDelta)*0.15);
+    const confidence = feed.tier==='exchange-aggressor-proxy' ? 'proxy' : feed.tier==='classified-unverified' ? 'unverified' : 'estimated';
+    return {
+      ready:true, feed, confidence, count:rows.length, buy,sell,total,delta,deltaPct,
+      priceChange,range,cvd:delta,divergence:divBull?'Bullish CVD divergence':divBear?'Bearish CVD divergence':'No clear divergence',
+      divBull,divBear,buyImb,sellImb,maxBuyRatio,maxSellRatio,
+      absorptionBuy,absorptionSell,deltaFlip,recentDelta,priorDelta,
+      note:'Absorption is a heuristic candidate, not proof of passive resting orders. DOM/iceberg cannot be inferred from prints alone.'
+    };
+  }
+
+  function ensurePanel() {
+    if ($('gve-of-b2')) return $('gve-of-b2');
+    const anchor=$('gve-of-integrity') || $('rt-st');
+    if(!anchor || !anchor.parentNode) return null;
+    const el=document.createElement('section');
+    el.id='gve-of-b2';
+    el.style.cssText='margin:8px 0;padding:10px;border:1px solid var(--line,#334155);border-radius:12px;background:var(--surface,rgba(15,23,42,.7));color:var(--ink,#e2e8f0);font-size:12px;line-height:1.5';
+    el.innerHTML='<div style="display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap"><b>Institutional Order Flow Intelligence · B.2</b><span id="gve-of-state" style="font-size:10px;padding:2px 7px;border-radius:99px;background:var(--surface2,#1e293b)">Waiting for feed</span></div><div id="gve-of-grid" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:9px"></div><div id="gve-of-signals" style="margin-top:8px;color:var(--mut,#94a3b8)"></div><div id="gve-of-note" style="margin-top:6px;font-size:10px;color:var(--mut,#94a3b8)"></div>';
+    anchor.insertAdjacentElement('afterend',el);
+    return el;
+  }
+
+  function render() {
+    const panel=ensurePanel(); if(!panel)return;
+    let rt=null,bn=null,ticks=[];
+    try { rt=typeof RT!=='undefined'?RT:null; bn=typeof BN!=='undefined'?BN:null; ticks=rt&&Array.isArray(rt.ticks)?rt.ticks:[]; } catch(e) {}
+    const d=analyze(ticks,{rt:rt||{},bn:bn||{},tickSize:(typeof SYM!=='undefined'&&SYM.minTick)||0.1});
+    const state=$('gve-of-state'), grid=$('gve-of-grid'), sig=$('gve-of-signals'), note=$('gve-of-note');
+    if(!d.ready){
+      state.textContent='No tick feed'; grid.innerHTML='<div style="grid-column:1/-1">Order Flow metrics unavailable · '+esc(d.reason)+'</div>';
+      sig.textContent='No Trade confirmation from Order Flow'; note.textContent='OHLC-derived estimates are not displayed as real Bid × Ask data.'; return;
+    }
+    state.textContent=d.feed.label;
+    const cells=[
+      ['Aggressive Buy Vol',nfmt(d.buy)],['Aggressive Sell Vol',nfmt(d.sell)],['Delta',nfmt(d.delta)+' ('+d.deltaPct.toFixed(1)+'%)'],
+      ['CVD (window)',nfmt(d.cvd)],['Buy Imbalance ≥3:1',String(d.buyImb)],['Sell Imbalance ≥3:1',String(d.sellImb)]
+    ];
+    grid.innerHTML=cells.map(([k,v])=>'<div style="padding:7px;border-radius:8px;background:var(--surface2,rgba(148,163,184,.08));min-width:0"><div style="font-size:10px;color:var(--mut,#94a3b8)">'+esc(k)+'</div><b style="font-variant-numeric:tabular-nums;overflow-wrap:anywhere">'+esc(v)+'</b></div>').join('');
+    const flags=[];
+    if(d.divBull||d.divBear)flags.push(d.divergence);
+    if(d.absorptionBuy)flags.push('Buy absorption candidate');
+    if(d.absorptionSell)flags.push('Sell absorption candidate');
+    if(d.deltaFlip)flags.push('Delta flip detected');
+    if(d.buyImb>=3)flags.push('Stacked buy imbalance candidate');
+    if(d.sellImb>=3)flags.push('Stacked sell imbalance candidate');
+    sig.textContent=flags.length?flags.join(' · '):'No high-confidence Order Flow event detected';
+    note.textContent=d.note+' Feed tier: '+d.confidence+'. '+d.count+' ticks analyzed.';
+  }
+
+  window.GVE_OF_B2 = Object.freeze({version:VERSION,analyze,refresh:render});
+  function start(){render();setInterval(render,5000);}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
+})();
+</script>
+
+
+<script id="gve-unified-signal-engine-b3">
+(() => {
+  'use strict';
+  const VERSION='B.3.0';
+  const $=id=>document.getElementById(id);
+  const finite=Number.isFinite;
+  const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const fmt=v=>finite(v)?Number(v).toFixed(2):'—';
+  const scoreClamp=n=>Math.max(0,Math.min(100,n));
+
+  function getCandles(){
+    try {
+      const x=typeof S!=='undefined'?S:null;
+      return x&&Array.isArray(x.candles)?x.candles:[];
+    } catch(e){return [];}
+  }
+  function getPrice(c){
+    try {
+      const x=typeof S!=='undefined'?S:null;
+      if(x&&x.candles&&x.candles.length)return +x.candles[x.candles.length-1].c;
+    } catch(e){}
+    return c.length?+c[c.length-1].c:NaN;
+  }
+  function getOrderFlow(){
+    try {
+      const rt=typeof RT!=='undefined'?RT:null;
+      const bn=typeof BN!=='undefined'?BN:null;
+      const ticks=rt&&Array.isArray(rt.ticks)?rt.ticks:[];
+      return window.GVE_OF_B2?window.GVE_OF_B2.analyze(ticks,{rt:rt||{},bn:bn||{},tickSize:0.1}):{ready:false,reason:'Order Flow module unavailable'};
+    } catch(e){return {ready:false,reason:'Order Flow data unavailable'};}
+  }
+  function scoreICT(setup, ict){
+    let score=Number(setup.score)||0;
+    if(setup.htfHit)score+=8;
+    if(ict.bias && ict.bias===setup.dir)score+=5;
+    if(ict.htfBias && ict.htfBias===setup.dir)score+=7;
+    if(ict.pdPct!=null && ((setup.dir===1&&ict.pdPct<=50)||(setup.dir===-1&&ict.pdPct>=50)))score+=3;
+    if(setup.entry!=null && setup.sl!=null && Math.abs(setup.entry-setup.sl)>0)score+=2;
+    return scoreClamp(score);
+  }
+  function scoreOF(of,dir){
+    if(!of||!of.ready)return {score:0,aligned:false,events:[],quality:'missing'};
+    const events=[];
+    let score=0;
+    const deltaAligned=dir===1?of.delta>0:of.delta<0;
+    if(deltaAligned){score+=12;events.push('Delta aligned');}
+    const cvdAligned=dir===1?of.cvd>0:of.cvd<0;
+    if(cvdAligned){score+=8;events.push('CVD aligned');}
+    const divAligned=dir===1?of.divBull:of.divBear;
+    if(divAligned){score+=10;events.push('CVD divergence');}
+    const imb=dir===1?of.buyImb:of.sellImb;
+    if(imb>=1){score+=Math.min(12,imb*4);events.push('Stacked imbalance');}
+    const abs=dir===1?of.absorptionBuy:of.absorptionSell;
+    if(abs){score+=8;events.push('Absorption candidate');}
+    if(of.deltaFlip){score+=4;events.push('Delta flip');}
+    const quality=of.feed&&of.feed.tier==='exchange-aggressor-proxy'?'proxy':
+      of.feed&&of.feed.tier==='classified-unverified'?'unverified':'estimated';
+    return {score:scoreClamp(score),aligned:deltaAligned||cvdAligned||divAligned||imb>0||abs,events,quality};
+  }
+  function evaluate(){
+    const candles=getCandles();
+    if(candles.length<50)return {state:'WAIT',reason:'Need at least 50 candles',score:0};
+    if(!window.ICT_SIG||typeof window.ICT_SIG.scan!=='function')return {state:'WAIT',reason:'ICT Engine unavailable',score:0};
+    const price=getPrice(candles);
+    const ict=window.ICT_SIG.scan(candles,candles.length-1,price);
+    if(!ict||!Array.isArray(ict.setups)||!ict.setups.length)return {state:'WAIT',reason:'No valid ICT setup',score:0,ict};
+    const of=getOrderFlow();
+    const candidates=ict.setups.slice(0,5).map(s=>{
+      const dir=Number(s.dir);
+      if(dir!==1&&dir!==-1)return null;
+      const ictScore=scoreICT(s,ict), ofScore=scoreOF(of,dir);
+      const total=scoreClamp(ictScore*0.60+ofScore.score*0.40);
+      const entry=Number(s.entry), sl=Number(s.sl);
+      const validLevels=finite(entry)&&finite(sl)&&entry>0&&sl>0&&((dir===1&&sl<entry)||(dir===-1&&sl>entry));
+      const alignedBias=(!ict.htfBias||ict.htfBias===dir)&&(!ict.bias||ict.bias===dir);
+      const ofRequired=of.ready&&ofScore.quality==='proxy'&&ofScore.aligned;
+      const status=validLevels&&alignedBias&&ofRequired&&total>=70?'CONFIRMED':validLevels&&total>=55?'WATCH':'REJECTED';
+      return {setup:s,dir,ictScore,ofScore,total,entry,sl,validLevels,alignedBias,status};
+    }).filter(Boolean).sort((a,b)=>b.total-a.total);
+    const best=candidates[0];
+    if(!best)return {state:'WAIT',reason:'No valid directional setup',score:0,ict,of};
+    let state=best.status==='CONFIRMED'?(best.dir===1?'BUY':'SELL'):'WAIT';
+    let reason=best.status==='CONFIRMED'?'ICT + Order Flow + risk prerequisites aligned':
+      !of.ready?'Order Flow confirmation unavailable':
+      best.ofScore.quality!=='proxy'?'Order Flow side classification is not verified exchange aggressor data':
+      !best.ofScore.aligned?'Order Flow does not confirm ICT direction':
+      !best.alignedBias?'HTF/LTF bias conflict':
+      !best.validLevels?'Invalid entry / stop-loss levels':
+      best.total<70?'Confluence score below confirmation threshold':'Setup not confirmed';
+    const risk=Math.abs(best.entry-best.sl);
+    const tp1=finite(+best.setup.tp1)?+best.setup.tp1:(best.dir===1?best.entry+risk:best.entry-risk);
+    const tp2=finite(+best.setup.tp2)?+best.setup.tp2:(best.dir===1?best.entry+2*risk:best.entry-2*risk);
+    return {state,reason,score:best.total,ictScore:best.ictScore,ofScore:best.ofScore.score,
+      setupName:best.setup.title||best.setup.name||best.setup.model||best.setup.label||'ICT Setup',
+      dir:best.dir,entry:best.entry,sl:best.sl,tp1,tp2,rr1:1,rr2:2,
+      ictBias:ict.biasLbl||'—',htfBias:ict.htfBias||0,pdZone:ict.pdZone||'—',
+      ofQuality:best.ofScore.quality,events:best.ofScore.events,ict,of};
+  }
+  function mount(){
+    if($('gve-unified-b3'))return $('gve-unified-b3');
+    const anchor=$('gve-of-b2')||$('gve-of-integrity')||$('cxict')||$('rt-st');
+    if(!anchor||!anchor.parentNode)return null;
+    const el=document.createElement('section');el.id='gve-unified-b3';
+    el.style.cssText='margin:10px 0;padding:12px;border:1px solid var(--line,#334155);border-radius:14px;background:var(--surface,#111827);color:var(--ink,#e5e7eb);font-size:12px;line-height:1.55';
+    el.innerHTML='<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>ICT × ORDER FLOW · UNIFIED ENGINE B.3</b><span id="gve-u3-state" style="font-weight:800;padding:3px 10px;border-radius:99px;background:var(--surface2,#263244)">WAIT</span></div><div id="gve-u3-reason" style="margin:7px 0;color:var(--mut,#94a3b8)">Waiting for market data…</div><div id="gve-u3-levels" style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px"></div><div id="gve-u3-score" style="margin-top:8px"></div><div id="gve-u3-events" style="margin-top:6px;color:var(--mut,#94a3b8)"></div><div style="margin-top:7px;font-size:10px;color:var(--mut,#94a3b8)">Decision support only. No orders are placed. BUY/SELL requires verified exchange aggressor-side proxy; Binance data is not COMEX GC or OTC XAU/USD.</div>';
+    anchor.insertAdjacentElement('afterend',el);return el;
+  }
+  function render(){
+    const el=mount();if(!el)return;
+    let d;
+    try{d=evaluate();}catch(e){d={state:'WAIT',reason:'Engine exception safely blocked: '+(e&&e.message||'unknown'),score:0};}
+    const state=$('gve-u3-state'),reason=$('gve-u3-reason'),levels=$('gve-u3-levels'),score=$('gve-u3-score'),events=$('gve-u3-events');
+    state.textContent=d.state;
+    state.style.color=d.state==='BUY'?'#10b981':d.state==='SELL'?'#ef4444':'var(--mut,#94a3b8)';
+    reason.textContent=d.reason||'No valid confirmation';
+    const cells=d.state==='BUY'||d.state==='SELL'?[['ENTRY',fmt(d.entry)],['STOP LOSS',fmt(d.sl)],['TP1 / TP2',fmt(d.tp1)+' / '+fmt(d.tp2)]]:[['ENTRY','—'],['STOP LOSS','—'],['TAKE PROFIT','—']];
+    levels.innerHTML=cells.map(([k,v])=>'<div style="padding:8px;border-radius:9px;background:var(--surface2,rgba(148,163,184,.08))"><div style="font-size:10px;color:var(--mut,#94a3b8)">'+esc(k)+'</div><b style="font-variant-numeric:tabular-nums">'+esc(v)+'</b></div>').join('');
+    score.textContent='Confluence: '+(d.score||0).toFixed(0)+'/100 · ICT: '+(d.ictScore||0).toFixed(0)+' · Order Flow: '+(d.ofScore||0).toFixed(0)+' · Feed: '+(d.ofQuality||'unavailable');
+    events.textContent=(d.setupName?d.setupName+' · ':'')+((d.events&&d.events.length)?d.events.join(' · '):'No confirmed Order Flow events');
+    el.dataset.signal=d.state;
+    el.title='Unified Engine '+VERSION+' · '+d.state;
+  }
+  window.GVE_UNIFIED_B3=Object.freeze({version:VERSION,evaluate,refresh:render});
+  function start(){mount();render();setInterval(()=>{if(!document.hidden)render();},5000);}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
+})();
+</script>
+
+
+<script id="gve-entry-risk-engine-b4">
+(() => {
+  'use strict';
+  const VERSION='B.4.0', $=id=>document.getElementById(id), finite=Number.isFinite;
+  const num=(id,def=0)=>{const e=$(id),v=e?Number(e.value):def;return finite(v)?v:def;};
+  const fmt=v=>finite(v)?v.toFixed(2):'—';
+  const esc=v=>String(v==null?'':v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const readSignal=()=>{try{return window.GVE_UNIFIED_B3?window.GVE_UNIFIED_B3.evaluate():{state:'WAIT',reason:'Unified engine unavailable'};}catch(e){return {state:'WAIT',reason:'Signal unavailable'};}};
+  function calculate(){
+    const sig=readSignal(), balance=num('gve-b4-balance',10000), riskPct=num('gve-b4-risk',1);
+    const contract=num('gve-b4-contract',0), tickValue=num('gve-b4-tickvalue',0), tickSize=num('gve-b4-ticksize',0.01);
+    const slippage=num('gve-b4-buffer',0), maxDailyR=num('gve-b4-daily',2);
+    const entry=Number(sig.entry), sl=Number(sig.sl), dir=Number(sig.dir);
+    const validSignal=(sig.state==='BUY'||sig.state==='SELL')&&finite(entry)&&finite(sl)&&entry>0&&sl>0&&((dir===1&&sl<entry)||(dir===-1&&sl>entry));
+    const riskCash=balance*riskPct/100, distance=validSignal?Math.abs(entry-sl):NaN;
+    const effectiveDistance=distance+Math.max(0,slippage);
+    let lot=NaN, method='Needs broker contract specification';
+    if(validSignal&&contract>0&&riskCash>0){
+      // USD-quoted XAUUSD approximation: 1 lot contractSize ounces; P/L ≈ price move × ounces × lots.
+      lot=riskCash/(effectiveDistance*contract); method='USD-quoted contract-size calculation';
+    } else if(validSignal&&tickValue>0&&tickSize>0&&riskCash>0){
+      const ticks=effectiveDistance/tickSize;
+      lot=riskCash/(ticks*tickValue); method='Tick-value calculation';
+    }
+    const step=num('gve-b4-lotstep',0.01), minLot=num('gve-b4-minlot',0.01), maxLot=num('gve-b4-maxlot',100);
+    if(finite(lot)&&step>0)lot=Math.floor(lot/step)*step;
+    const validLot=finite(lot)&&lot>=minLot&&lot<=maxLot;
+    const tp1=validSignal?entry+dir*distance:NaN, tp2=validSignal?entry+dir*distance*2:NaN, tp3=validSignal?entry+dir*distance*3:NaN;
+    return {sig,balance,riskPct,riskCash,entry,sl,dir,distance,effectiveDistance,lot,validLot,method,tp1,tp2,tp3,maxDailyR,validSignal};
+  }
+  function mount(){
+    if($('gve-b4'))return $('gve-b4');
+    const anchor=$('gve-unified-b3')||$('gve-of-b2')||$('gve-of-integrity');
+    if(!anchor||!anchor.parentNode)return null;
+    const el=document.createElement('section');el.id='gve-b4';
+    el.style.cssText='margin:10px 0;padding:12px;border:1px solid var(--line,#334155);border-radius:14px;background:var(--surface,#111827);color:var(--ink,#e5e7eb);font-size:12px;line-height:1.55';
+    el.innerHTML=`
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap"><b>ADVANCED ENTRY & RISK ENGINE · B.4</b><span id="gve-b4-status" style="font-size:10px;padding:3px 9px;border-radius:99px;background:var(--surface2,#263244)">PLAN ONLY</span></div>
+      <div style="margin:7px 0;color:var(--mut,#94a3b8)">គណនាទំហំទីតាំងពី Entry/SL និង Broker Contract Specification។ មិនបញ្ជូន Order ទៅ Broker ទេ។</div>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+        <label>Account balance (USD)<input id="gve-b4-balance" type="number" min="0" step="100" value="10000" style="display:block;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--surface2);color:var(--ink)"></label>
+        <label>Risk per trade (%)<input id="gve-b4-risk" type="number" min="0.01" max="5" step="0.1" value="1" style="display:block;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--surface2);color:var(--ink)"></label>
+        <label>Contract size (oz / lot)<input id="gve-b4-contract" type="number" min="0" step="1" placeholder="បញ្ចូលតាម Broker" style="display:block;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--surface2);color:var(--ink)"></label>
+        <label>Tick value (USD / lot)<input id="gve-b4-tickvalue" type="number" min="0" step="0.01" placeholder="Optional" style="display:block;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--surface2);color:var(--ink)"></label>
+        <label>Tick size<input id="gve-b4-ticksize" type="number" min="0.000001" step="0.001" value="0.01" style="display:block;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--surface2);color:var(--ink)"></label>
+        <label>Spread + slippage buffer ($)<input id="gve-b4-buffer" type="number" min="0" step="0.01" value="0" style="display:block;width:100%;padding:8px;border-radius:8px;border:1px solid var(--line);background:var(--surface2);color:var(--ink)"></label>
+      </div>
+      <details style="margin-top:8px"><summary style="cursor:pointer;color:var(--zone,#60a5fa)">Advanced broker lot constraints</summary><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:8px">
+        <label>Lot step<input id="gve-b4-lotstep" type="number" min="0.001" step="0.001" value="0.01" style="width:100%;padding:7px;background:var(--surface2);color:var(--ink);border:1px solid var(--line);border-radius:7px"></label>
+        <label>Min lot<input id="gve-b4-minlot" type="number" min="0.001" step="0.001" value="0.01" style="width:100%;padding:7px;background:var(--surface2);color:var(--ink);border:1px solid var(--line);border-radius:7px"></label>
+        <label>Max lot<input id="gve-b4-maxlot" type="number" min="0.01" step="0.01" value="100" style="width:100%;padding:7px;background:var(--surface2);color:var(--ink);border:1px solid var(--line);border-radius:7px"></label>
+      </div></details>
+      <div id="gve-b4-output" style="margin-top:10px;padding:10px;border-radius:10px;background:var(--surface2,#1e293b)"></div>
+      <div style="margin-top:10px"><b>Trade Management Plan</b><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-top:7px">
+        <div style="padding:8px;border-radius:8px;background:var(--surface2)"><small>TP1 · 1R</small><b id="gve-b4-tp1" style="display:block">—</b><small>Close 50%</small></div>
+        <div style="padding:8px;border-radius:8px;background:var(--surface2)"><small>TP2 · 2R</small><b id="gve-b4-tp2" style="display:block">—</b><small>Close 30%</small></div>
+        <div style="padding:8px;border-radius:8px;background:var(--surface2)"><small>TP3 · 3R</small><b id="gve-b4-tp3" style="display:block">—</b><small>Close 20%</small></div>
+      </div></div>
+      <div style="margin-top:8px;padding:9px;border:1px solid var(--line);border-radius:9px;color:var(--mut,#94a3b8)">After TP1: planned SL → Break-Even (including costs). After TP2: planned trailing stop using confirmed swing / ATR. Daily loss guard default −2R. These are management rules only; no broker execution.</div>
+      <div id="gve-b4-warning" style="margin-top:8px;color:var(--warn,#f59e0b)"></div>
+    `;
+    anchor.insertAdjacentElement('afterend',el);
+    el.querySelectorAll('input').forEach(i=>i.addEventListener('input',render));
+    return el;
+  }
+  function render(){
+    if(!mount())return;
+    const d=calculate(), out=$('gve-b4-output'), warning=$('gve-b4-warning'), status=$('gve-b4-status');
+    const sig=d.sig||{};
+    status.textContent=d.validSignal?'PLAN FROM '+sig.state:'WAIT · NO VALID SIGNAL';
+    const lotText=d.validLot?d.lot.toFixed(2)+' lots':'Not calculated';
+    out.innerHTML='<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">'+
+      '<div><small style="color:var(--mut)">Signal / Entry / SL</small><b style="display:block">'+esc(sig.state||'WAIT')+' · '+esc(fmt(d.entry))+' / '+esc(fmt(d.sl))+'</b></div>'+
+      '<div><small style="color:var(--mut)">Risk amount</small><b style="display:block">$'+esc(fmt(d.riskCash))+'</b></div>'+
+      '<div><small style="color:var(--mut)">Stop distance + buffer</small><b style="display:block">'+esc(fmt(d.effectiveDistance))+'</b></div>'+
+      '<div><small style="color:var(--mut)">Calculated position size</small><b style="display:block">'+esc(lotText)+'</b></div></div>'+
+      '<div style="margin-top:7px;font-size:10px;color:var(--mut)">'+esc(d.method)+'</div>';
+    $('gve-b4-tp1').textContent=fmt(d.tp1);$('gve-b4-tp2').textContent=fmt(d.tp2);$('gve-b4-tp3').textContent=fmt(d.tp3);
+    let msg=[];
+    if(!d.validSignal)msg.push('No confirmed B.3 signal. Entry, SL, lot and TP are not issued.');
+    if(d.validSignal&&!d.validLot)msg.push('Lot size not available: enter verified broker contract size or tick value, and check min/max/step.');
+    if(d.riskPct<=0||d.riskPct>5)msg.push('Risk percentage must be greater than 0 and no more than 5%.');
+    if(d.balance<=0)msg.push('Account balance must be positive.');
+    msg.push('Verify XAUUSD symbol contract size, tick size, tick value, account currency, commission, spread and slippage in your broker specification. Formula shown assumes USD account / USD-quoted XAUUSD when using contract size.');
+    warning.textContent=msg.join(' ');
+    if(d.validSignal&&d.riskPct>0&&d.riskPct<=5&&d.balance>0&&d.validLot)status.textContent='RISK PLAN CALCULATED';
+  }
+  window.GVE_RISK_B4=Object.freeze({version:VERSION,calculate,refresh:render});
+  function start(){mount();render();setInterval(()=>{if(!document.hidden)render();},5000);}
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start,{once:true});else start();
+})();
+</script>
+
+
+<script id="gve-backtest-validation-b5">
+(() => {
+  'use strict';
+  const VERSION = 'B.5.0';
+  const $ = id => document.getElementById(id);
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({
+    '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+  }[c]));
+  let bars = [], lastReport = null;
+
+  function mount() {
+    if ($('gve-b5-panel')) return true;
+    const anchor = $('gve-b4-panel') || $('gve-b4-output')?.closest('section') ||
+      $('gve-b4-output')?.parentElement || document.querySelector('main') ||
+      document.body;
+    const panel = document.createElement('section');
+    panel.id = 'gve-b5-panel';
+    panel.style.cssText = 'margin:18px 0;padding:14px;border:1px solid var(--line,#334155);border-radius:14px;background:var(--surface,#111827);color:var(--ink,#e5e7eb)';
+    panel.innerHTML = `
+      <div style="display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap">
+        <div><b style="font-size:16px">B.5 · Institutional Backtest & Validation</b>
+        <div style="font-size:11px;color:var(--mut,#94a3b8)">Historical OHLC · ICT Liquidity Sweep + FVG Displacement · No live orders</div></div>
+        <span id="gve-b5-status" style="font-size:11px;padding:5px 9px;border-radius:20px;background:var(--surface2,#263244)">WAITING FOR CSV</span>
+      </div>
+      <div style="margin-top:12px;padding:10px;border:1px dashed var(--line,#475569);border-radius:10px">
+        <b>1. Import historical candles (CSV)</b>
+        <div style="font-size:11px;color:var(--mut,#94a3b8);margin:4px 0 8px">Required columns: time/date/datetime, open, high, low, close. Headers are case-insensitive. Example: datetime,open,high,low,close</div>
+        <input id="gve-b5-file" type="file" accept=".csv,.txt,text/csv" style="max-width:100%">
+        <div id="gve-b5-fileinfo" style="font-size:11px;margin-top:6px;color:var(--mut,#94a3b8)">No historical data loaded.</div>
+      </div>
+      <div style="margin-top:12px"><b>2. Strategy and risk assumptions</b>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:8px">
+          <label style="font-size:11px">Liquidity lookback (bars)<input id="gve-b5-lookback" type="number" min="5" max="100" value="20" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+          <label style="font-size:11px">Displacement body / ATR<input id="gve-b5-body" type="number" min="0.2" max="3" step="0.1" value="1.0" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+          <label style="font-size:11px">Risk per trade (%)<input id="gve-b5-risk" type="number" min="0.1" max="5" step="0.1" value="1" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+          <label style="font-size:11px">Target (R)<input id="gve-b5-target" type="number" min="0.5" max="10" step="0.5" value="2" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+          <label style="font-size:11px">Starting balance ($)<input id="gve-b5-balance" type="number" min="1" value="10000" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+          <label style="font-size:11px">Entry model<select id="gve-b5-entry" style="display:block;width:100%;padding:8px;box-sizing:border-box"><option value="fvg">FVG midpoint (next-bar onward)</option><option value="close">Displacement candle close (next bar open)</option></select></label>
+        </div>
+        <button id="gve-b5-run" type="button" style="margin-top:10px;padding:10px 14px;border:0;border-radius:9px;background:#c99a2e;color:#111827;font-weight:700">Run Historical Backtest</button>
+      </div>
+      <div id="gve-b5-results" style="margin-top:12px"></div>
+      <div style="margin-top:10px;font-size:10px;line-height:1.5;color:var(--mut,#94a3b8)">
+        Method note: this is a transparent OHLC research model, not a reconstruction of actual COMEX order flow. It tests a simplified liquidity-sweep → displacement → 3-candle FVG sequence. If TP and SL are both touched in one candle, SL is counted first (conservative). No spread, commission, slippage, news filter, partial exits, or broker contract sizing are included. Validate out-of-sample before using results.
+      </div>`;
+    if (anchor === document.body) document.body.appendChild(panel);
+    else anchor.insertAdjacentElement('afterend', panel);
+    $('gve-b5-file').addEventListener('change', loadCSV);
+    $('gve-b5-run').addEventListener('click', runBacktest);
+    return true;
+  }
+
+  function parseCSV(text) {
+    const lines = text.replace(/^\uFEFF/, '').split(/\r?\n/).filter(x => x.trim());
+    if (lines.length < 62) throw new Error('ត្រូវការយ៉ាងតិច 60 candles បូក Header។');
+    const sep = (lines[0].match(/;/g)||[]).length > (lines[0].match(/,/g)||[]).length ? ';' : ',';
+    const head = lines[0].split(sep).map(x => x.trim().toLowerCase().replace(/^["']|["']$/g,''));
+    const find = names => head.findIndex(x => names.includes(x));
+    const it = find(['datetime','timestamp','time','date','t']);
+    const io = find(['open','o']), ih = find(['high','h']), il = find(['low','l']), ic = find(['close','c']);
+    if ([it,io,ih,il,ic].some(x => x < 0)) throw new Error('រកមិនឃើញ column ត្រឹមត្រូវ។ ត្រូវមាន datetime, open, high, low, close។');
+    const out = [];
+    for (const line of lines.slice(1)) {
+      const p = line.split(sep).map(x => x.trim().replace(/^["']|["']$/g,''));
+      const t = Date.parse(p[it].replace(' ','T') + (/[zZ]|[+-]\d\d:?\d\d$/.test(p[it]) ? '' : 'Z'));
+      const o=Number(p[io]), h=Number(p[ih]), l=Number(p[il]), c=Number(p[ic]);
+      if (Number.isFinite(t)&&[o,h,l,c].every(Number.isFinite)&&h>=Math.max(o,c,l)&&l<=Math.min(o,c,h)) out.push({t,o,h,l,c});
+    }
+    out.sort((a,b)=>a.t-b.t);
+    const unique = out.filter((x,i)=>!i||x.t!==out[i-1].t);
+    if (unique.length < 60) throw new Error('Valid OHLC candles តិចជាង 60។ ពិនិត្យ CSV។');
+    return unique;
+  }
+  async function loadCSV(ev) {
+    const f=ev.target.files&&ev.target.files[0]; if(!f)return;
+    try {
+      bars=parseCSV(await f.text());
+      $('gve-b5-fileinfo').textContent=`Loaded ${bars.length.toLocaleString()} candles · ${new Date(bars[0].t).toISOString()} → ${new Date(bars[bars.length-1].t).toISOString()}`;
+      $('gve-b5-status').textContent='DATA READY';
+      $('gve-b5-results').innerHTML='';
+      lastReport=null;
+    } catch(e) {
+      bars=[]; $('gve-b5-status').textContent='CSV ERROR';
+      $('gve-b5-fileinfo').textContent=e.message;
+    }
+  }
+  function atrAt(a,i,n=14) {
+    let sum=0,k=0;
+    for(let j=Math.max(1,i-n+1);j<=i;j++){
+      const p=a[j-1],x=a[j],tr=Math.max(x.h-x.l,Math.abs(x.h-p.c),Math.abs(x.l-p.c));
+      sum+=tr;k++;
+    }
+    return k?sum/k:NaN;
+  }
+  function backtest(a,cfg) {
+    const trades=[]; let equity=cfg.balance, peak=equity, maxDD=0, busy=-1;
+    for(let i=Math.max(cfg.lookback+2,20);i<a.length-2;i++){
+      if(i<=busy)continue;
+      const x=a[i], prev=a[i-1], atr=atrAt(a,i);
+      if(!(atr>0))continue;
+      let hi=-Infinity,lo=Infinity;
+      for(let j=i-cfg.lookback;j<i;j++){hi=Math.max(hi,a[j].h);lo=Math.min(lo,a[j].l);}
+      const bullFVG=i>=2&&x.l>a[i-2].h, bearFVG=i>=2&&x.h<a[i-2].l;
+      const body=Math.abs(x.c-x.o);
+      const buySweep=x.l<lo&&x.c>lo&&x.c>x.o&&body>=atr*cfg.body&&bullFVG;
+      const sellSweep=x.h>hi&&x.c<hi&&x.c<x.o&&body>=atr*cfg.body&&bearFVG;
+      if(!buySweep&&!sellSweep)continue;
+      const dir=buySweep?1:-1;
+      const entry=cfg.entry==='close'?a[i+1].o:(dir===1?(x.l+a[i-2].h)/2:(x.h+a[i-2].l)/2);
+      const sl=dir===1?x.l:x.h, risk=Math.abs(entry-sl);
+      if(!(risk>0))continue;
+      const tp=entry+dir*risk*cfg.target;
+      let outcome='OPEN',exit=NaN,exitI=-1;
+      for(let j=i+1;j<a.length;j++){
+        const b=a[j];
+        if(dir===1){
+          const hitSL=b.l<=sl,hitTP=b.h>=tp;
+          if(hitSL&&hitTP){outcome='SL';exit=sl;exitI=j;break;}
+          if(hitSL){outcome='SL';exit=sl;exitI=j;break;}
+          if(hitTP){outcome='TP';exit=tp;exitI=j;break;}
+        } else {
+          const hitSL=b.h>=sl,hitTP=b.l<=tp;
+          if(hitSL&&hitTP){outcome='SL';exit=sl;exitI=j;break;}
+          if(hitSL){outcome='SL';exit=sl;exitI=j;break;}
+          if(hitTP){outcome='TP';exit=tp;exitI=j;break;}
+        }
+      }
+      if(outcome==='OPEN') {exit=a[a.length-1].c;exitI=a.length-1;outcome='EOD';}
+      const r=(exit-entry)*dir/risk;
+      const riskCash=equity*cfg.risk/100, pnl=r*riskCash;
+      equity+=pnl;peak=Math.max(peak,equity);maxDD=Math.max(maxDD,peak>0?(peak-equity)/peak*100:0);
+      trades.push({time:x.t,dir,entry,sl,tp,outcome,r,pnl,exitI});
+      busy=exitI;
+      if(equity<=0)break;
+    }
+    const wins=trades.filter(t=>t.r>0),losses=trades.filter(t=>t.r<0);
+    const gp=wins.reduce((s,t)=>s+t.pnl,0),gl=Math.abs(losses.reduce((s,t)=>s+t.pnl,0));
+    const sumR=trades.reduce((s,t)=>s+t.r,0),avgR=trades.length?sumR/trades.length:0;
+    const expectancy=avgR, pf=gl?gp/gl:(gp>0?Infinity:0);
+    return {trades,equity,net:equity-cfg.balance,winRate:trades.length?wins.length/trades.length*100:0,
+      pf,dd:maxDD,expectancy,avgWin:wins.length?wins.reduce((s,t)=>s+t.r,0)/wins.length:0,
+      avgLoss:losses.length?losses.reduce((s,t)=>s+t.r,0)/losses.length:0,
+      wins:wins.length,losses:losses.length,open:trades.filter(t=>t.outcome==='EOD').length};
+  }
+  function runBacktest() {
+    if(bars.length<60){$('gve-b5-status').textContent='IMPORT CSV FIRST';return;}
+    const cfg={lookback:Math.max(5,Math.min(100,Number($('gve-b5-lookback').value)||20)),
+      body:Math.max(.2,Number($('gve-b5-body').value)||1),
+      risk:Math.max(.1,Math.min(5,Number($('gve-b5-risk').value)||1)),
+      target:Math.max(.5,Number($('gve-b5-target').value)||2),
+      balance:Math.max(1,Number($('gve-b5-balance').value)||10000),
+      entry:$('gve-b5-entry').value};
+    const r=backtest(bars,cfg);lastReport=r;
+    $('gve-b5-status').textContent='BACKTEST COMPLETE';
+    const pf=Number.isFinite(r.pf)?r.pf.toFixed(2):(r.pf===Infinity?'∞':'0.00');
+    const metrics=[
+      ['Trades',r.trades.length],['Win Rate',r.winRate.toFixed(1)+'%'],['Profit Factor',pf],
+      ['Max Drawdown',r.dd.toFixed(2)+'%'],['Expectancy',r.expectancy.toFixed(3)+' R/trade'],
+      ['Net P/L','$'+r.net.toFixed(2)],['Ending Balance','$'+r.equity.toFixed(2)],['Wins / Losses',r.wins+' / '+r.losses]
+    ];
+    $('gve-b5-results').innerHTML=`<div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px">${metrics.map(([k,v])=>`<div style="padding:9px;border-radius:9px;background:var(--surface2,#263244)"><small style="color:var(--mut,#94a3b8)">${k}</small><b style="display:block;margin-top:3px">${esc(v)}</b></div>`).join('')}</div>
+      <div style="margin-top:9px;font-size:11px;color:var(--mut,#94a3b8)">Average win: ${r.avgWin.toFixed(2)}R · Average loss: ${r.avgLoss.toFixed(2)}R · EOD open trades: ${r.open}. Compounding assumes risk % of current equity per trade.</div>
+      <div style="margin-top:9px;max-height:260px;overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th align="left">Time</th><th>Side</th><th>Entry</th><th>Exit</th><th>Result</th><th>R</th></tr></thead><tbody>${r.trades.slice(-100).reverse().map(t=>`<tr style="border-top:1px solid var(--line,#334155)"><td>${new Date(t.time).toISOString().slice(0,16).replace('T',' ')}</td><td>${t.dir===1?'BUY':'SELL'}</td><td>${t.entry.toFixed(2)}</td><td>${(t.dir===1?t.entry+(t.r*Math.abs(t.entry-t.sl)):t.entry-(t.r*Math.abs(t.entry-t.sl))).toFixed(2)}</td><td>${t.outcome}</td><td>${t.r.toFixed(2)}</td></tr>`).join('')}</tbody></table></div>
+      <button id="gve-b5-export" type="button" style="margin-top:9px;padding:8px 12px;border-radius:8px;border:1px solid var(--line,#475569);background:var(--surface2,#263244);color:var(--ink,#e5e7eb)">Export trades CSV</button>`;
+    $('gve-b5-export').addEventListener('click',exportTrades);
+  }
+  function exportTrades(){
+    if(!lastReport)return;
+    const rows=[['time','side','entry','stop_loss','take_profit','outcome','R','pnl'],...lastReport.trades.map(t=>[new Date(t.time).toISOString(),t.dir===1?'BUY':'SELL',t.entry,t.sl,t.tp,t.outcome,t.r,t.pnl])];
+    const csv=rows.map(r=>r.join(',')).join('\n'), blob=new Blob([csv],{type:'text/csv'});
+    const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download='gve-b5-backtest-trades.csv';a.click();URL.revokeObjectURL(url);
+  }
+  window.GVE_BACKTEST_B5=Object.freeze({version:VERSION,run:runBacktest,getData:()=>({bars:bars.length,report:lastReport}),getBars:()=>bars.map(b=>({...b}))});
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
+})();
+</script>
+
+
+<script id="gve-walkforward-rejection-b6">
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let report = null;
+  function mount() {
+    if ($('gve-b6-panel')) return;
+    const base = $('gve-b5-panel');
+    if (!base) return;
+    const panel = document.createElement('section');
+    panel.id='gve-b6-panel';
+    panel.style.cssText='margin:16px 0;padding:14px;border:1px solid var(--line,#334155);border-radius:14px;background:var(--surface,#111827);color:var(--ink,#e5e7eb)';
+    panel.innerHTML=`
+      <b style="font-size:16px">B.6 · Walk-Forward Validation & Entry Rejection Analyzer</b>
+      <div style="font-size:11px;color:var(--mut,#94a3b8);margin:4px 0 12px">Uses the same imported CSV candles from B.5 · Chronological split · No future-data leakage in the test segment</div>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+        <label style="font-size:11px">In-sample share (%)<input id="gve-b6-split" type="number" min="50" max="85" value="70" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Minimum IS trades<input id="gve-b6-mintrades" type="number" min="1" max="100" value="8" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Risk per trade (%)<input id="gve-b6-risk" type="number" min="0.1" max="5" step="0.1" value="1" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Starting balance ($)<input id="gve-b6-balance" type="number" min="1" value="10000" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+      </div>
+      <button id="gve-b6-run" type="button" style="margin-top:10px;padding:10px 14px;border:0;border-radius:9px;background:#c99a2e;color:#111827;font-weight:700">Run Walk-Forward + Rejection Analysis</button>
+      <div id="gve-b6-results" style="margin-top:12px"></div>
+      <div style="font-size:10px;line-height:1.5;color:var(--mut,#94a3b8);margin-top:10px">Validation limits: this is a simple chronological holdout, not rolling multi-window walk-forward. Parameter selection is limited to a small predefined grid and is not a guarantee against overfitting. OHLC cannot confirm actual resting liquidity, aggressor delta, DOM, or absorption.</div>`;
+    base.insertAdjacentElement('afterend',panel);
+    $('gve-b6-run').addEventListener('click',run);
+  }
+  function atr(a,i,n=14){let s=0,k=0;for(let j=Math.max(1,i-n+1);j<=i;j++){const p=a[j-1],b=a[j];s+=Math.max(b.h-b.l,Math.abs(b.h-p.c),Math.abs(b.l-p.c));k++;}return k?s/k:NaN;}
+  function evaluate(a,cfg){
+    const trades=[];let eq=cfg.balance,peak=eq,dd=0,busy=-1;
+    const reject={noSweep:0,noDisplacement:0,noFVG:0,invalidRisk:0,qualified:0};
+    const start=Math.max(cfg.lookback+2,20);
+    for(let i=start;i<a.length-2;i++){
+      if(i<=busy)continue;
+      const x=a[i],av=atr(a,i);if(!(av>0))continue;
+      let hi=-Infinity,lo=Infinity;
+      for(let j=i-cfg.lookback;j<i;j++){hi=Math.max(hi,a[j].h);lo=Math.min(lo,a[j].l);}
+      const sweptLow=x.l<lo&&x.c>lo, sweptHigh=x.h>hi&&x.c<hi;
+      if(!sweptLow&&!sweptHigh){reject.noSweep++;continue;}
+      const bull=sweptLow&&x.c>x.o, bear=sweptHigh&&x.c<x.o;
+      const displacement=(bull||bear)&&Math.abs(x.c-x.o)>=av*cfg.body;
+      if(!displacement){reject.noDisplacement++;continue;}
+      const fvgBull=i>=2&&x.l>a[i-2].h, fvgBear=i>=2&&x.h<a[i-2].l;
+      if(!(bull&&fvgBull)&&!(bear&&fvgBear)){reject.noFVG++;continue;}
+      const dir=bull?1:-1;
+      const entry=cfg.entry==='close'?a[i+1].o:(dir===1?(x.l+a[i-2].h)/2:(x.h+a[i-2].l)/2);
+      const sl=dir===1?x.l:x.h,risk=Math.abs(entry-sl);
+      if(!(risk>0)){reject.invalidRisk++;continue;}
+      reject.qualified++;
+      const tp=entry+dir*risk*cfg.target;let outcome='EOD',exit=a[a.length-1].c,exitI=a.length-1;
+      for(let j=i+1;j<a.length;j++){
+        const b=a[j],hitSL=dir===1?b.l<=sl:b.h>=sl,hitTP=dir===1?b.h>=tp:b.l<=tp;
+        if(hitSL){outcome='SL';exit=sl;exitI=j;break;}
+        if(hitTP){outcome='TP';exit=tp;exitI=j;break;}
+      }
+      const r=(exit-entry)*dir/risk, cash=eq*cfg.risk/100, pnl=r*cash;
+      eq+=pnl;peak=Math.max(peak,eq);dd=Math.max(dd,peak?(peak-eq)/peak*100:0);
+      trades.push({r,pnl,outcome,entry,sl,tp,time:x.t,dir});busy=exitI;
+    }
+    const wins=trades.filter(t=>t.r>0),loss=trades.filter(t=>t.r<0);
+    const gp=wins.reduce((s,t)=>s+t.pnl,0),gl=Math.abs(loss.reduce((s,t)=>s+t.pnl,0));
+    return {trades,eq,net:eq-cfg.balance,dd,win:wins.length,loss:loss.length,
+      wr:trades.length?wins.length/trades.length*100:0,pf:gl?gp/gl:(gp?Infinity:0),
+      exp:trades.length?trades.reduce((s,t)=>s+t.r,0)/trades.length:0,reject};
+  }
+  function run(){
+    const api=window.GVE_BACKTEST_B5, data=api&&api.getBars?api.getBars():[];
+    if(data.length<100){$('gve-b6-results').innerHTML='<div style="color:#f59e0b">សូម Import CSV ក្នុង B.5 ជាមុន ហើយត្រូវមានយ៉ាងតិច 100 candles។</div>';return;}
+    const pct=Math.max(50,Math.min(85,Number($('gve-b6-split').value)||70))/100;
+    const cut=Math.floor(data.length*pct), minT=Math.max(1,Number($('gve-b6-mintrades').value)||8);
+    const balance=Math.max(1,Number($('gve-b6-balance').value)||10000),risk=Math.max(.1,Math.min(5,Number($('gve-b6-risk').value)||1));
+    const entry=$('gve-b5-entry')?.value||'fvg',target=Math.max(.5,Number($('gve-b5-target')?.value)||2);
+    const grid=[];
+    for(const lookback of [10,20,30])for(const body of [.8,1,1.2]){
+      const r=evaluate(data.slice(0,cut),{lookback,body,target,entry,balance,risk});
+      if(r.trades.length>=minT)grid.push({lookback,body,r});
+    }
+    grid.sort((a,b)=>b.r.exp-a.r.exp);
+    if(!grid.length){$('gve-b6-results').innerHTML=`មិនមាន parameter candidate ណាដែលមាន IS trades ≥ ${minT}។ បន្ថែមទិន្នន័យ ឬបន្ថយ Minimum IS trades។`;return;}
+    const best=grid[0], test=evaluate(data.slice(Math.max(0,cut-best.lookback-20)),{lookback:best.lookback,body:best.body,target,entry,balance,risk});
+    // Remove trades whose signal timestamps belong to the warm-up overlap before the test boundary.
+    const boundary=data[cut].t;
+    const oosTrades=test.trades.filter(t=>t.time>=boundary);
+    const wins=oosTrades.filter(t=>t.r>0),losses=oosTrades.filter(t=>t.r<0);
+    const gp=wins.reduce((s,t)=>s+t.pnl,0),gl=Math.abs(losses.reduce((s,t)=>s+t.pnl,0));
+    const oos={trades:oosTrades.length,wr:oosTrades.length?wins.length/oosTrades.length*100:0,
+      pf:gl?gp/gl:(gp?Infinity:0),exp:oosTrades.length?oosTrades.reduce((s,t)=>s+t.r,0)/oosTrades.length:0,
+      net:oosTrades.reduce((s,t)=>s+t.pnl,0)};
+    const rejected=best.r.reject, total=Object.values(rejected).reduce((s,v)=>s+v,0);
+    const rows=[['No liquidity sweep',rejected.noSweep],['Sweep but no displacement',rejected.noDisplacement],
+      ['Displacement but no FVG',rejected.noFVG],['Invalid stop distance',rejected.invalidRisk],['Qualified setup',rejected.qualified]];
+    report={best,oos,rows,cut,total};
+    const pf=v=>Number.isFinite(v)?v.toFixed(2):(v===Infinity?'∞':'0.00');
+    const metric=(name,val)=>`<div style="padding:9px;border-radius:9px;background:var(--surface2,#263244)"><small style="color:var(--mut,#94a3b8)">${name}</small><b style="display:block;margin-top:3px">${esc(val)}</b></div>`;
+    $('gve-b6-results').innerHTML=`
+      <div style="font-weight:700;margin-bottom:7px">Chronological split · ${cut.toLocaleString()} IS / ${(data.length-cut).toLocaleString()} OOS candles</div>
+      <div style="font-size:11px;margin-bottom:8px">Selected on IS: lookback ${best.lookback}, displacement ${best.body.toFixed(1)}× ATR, target ${target}R. Selection metric: highest IS expectancy among candidates meeting minimum trade count.</div>
+      <b>In-Sample (selected candidate)</b><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:7px 0 12px">
+      ${metric('Trades',best.r.trades.length)}${metric('Win Rate',best.r.wr.toFixed(1)+'%')}${metric('Profit Factor',pf(best.r.pf))}${metric('Expectancy',best.r.exp.toFixed(3)+' R')}${metric('Max Drawdown',best.r.dd.toFixed(2)+'%')}${metric('Net P/L','$'+best.r.net.toFixed(2))}</div>
+      <b>Out-of-Sample (holdout)</b><div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin:7px 0 12px">
+      ${metric('Trades',oos.trades)}${metric('Win Rate',oos.wr.toFixed(1)+'%')}${metric('Profit Factor',pf(oos.pf))}${metric('Expectancy',oos.exp.toFixed(3)+' R')}${metric('Net P/L','$'+oos.net.toFixed(2))}${metric('Selected parameters',best.lookback+' / '+best.body.toFixed(1)+' ATR')}</div>
+      <b>Entry Rejection Analyzer (IS scan)</b><div style="font-size:11px;margin:6px 0">These counts describe the first failed condition in the rule sequence, not proof that the market rejected an institutional order.</div>
+      <table style="width:100%;border-collapse:collapse;font-size:11px">${rows.map(([k,v])=>`<tr style="border-top:1px solid var(--line,#334155)"><td style="padding:6px 2px">${esc(k)}</td><td align="right">${v.toLocaleString()}</td></tr>`).join('')}</table>
+      <div style="font-size:11px;margin-top:9px;color:var(--mut,#94a3b8)">OOS uses the selected IS parameters without further tuning. OOS P/L is calculated with a fresh starting balance, independently from IS. If OOS sample is small, metrics are unstable. This analyzer does not assess skipped signals from the live engine.</div>`;
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
+  window.GVE_WALKFORWARD_B6=Object.freeze({version:'B.6.0',run});
+})();
+</script>
+
+
+<script id="gve-ict-model-intelligence-b7">
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  let result = null;
+  const names = ['Liquidity Sweep + MSS','FVG Displacement','Turtle Soup proxy','Breaker proxy','Mitigation proxy','OTE proxy','Judas Swing proxy','AMD proxy','Silver Bullet proxy','IFVG / BPR proxy'];
+  function mount(){
+    if($('gve-b7-panel'))return;
+    const base=$('gve-b6-panel')||$('gve-b5-panel');if(!base)return;
+    const panel=document.createElement('section');
+    panel.id='gve-b7-panel';
+    panel.style.cssText='margin:16px 0;padding:14px;border:1px solid var(--line,#334155);border-radius:14px;background:var(--surface,#111827);color:var(--ink,#e5e7eb)';
+    panel.innerHTML=`
+      <b style="font-size:16px">B.7 · ICT Model Performance Intelligence</b>
+      <div style="font-size:11px;color:var(--mut,#94a3b8);margin:4px 0 12px">Compare rule-based OHLC proxies across ICT model families · Historical research only</div>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+        <label style="font-size:11px">Lookback (bars)<input id="gve-b7-lookback" type="number" min="5" max="100" value="20" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Displacement threshold (ATR)<input id="gve-b7-body" type="number" min=".2" max="3" step=".1" value="1" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Target (R)<input id="gve-b7-target" type="number" min=".5" max="10" step=".5" value="2" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Risk per trade (%)<input id="gve-b7-risk" type="number" min=".1" max="5" step=".1" value="1" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+      </div>
+      <button id="gve-b7-run" type="button" style="margin-top:10px;padding:10px 14px;border:0;border-radius:9px;background:#c99a2e;color:#111827;font-weight:700">Analyze ICT Models</button>
+      <div id="gve-b7-results" style="margin-top:12px"></div>
+      <div style="font-size:10px;line-height:1.5;color:var(--mut,#94a3b8);margin-top:10px">Important: OHLC alone cannot reliably identify Kill Zones, session Judas Swing, AMD phases, OTE Fibonacci confluence, true Breaker/Mitigation context, IFVG/BPR lifecycle, MSS swing structure, or Silver Bullet time windows. Models marked “proxy” below use simplified measurable candle/price rules and must not be interpreted as canonical ICT detection. Model buckets may overlap; results are not additive.</div>`;
+    base.insertAdjacentElement('afterend',panel);
+    $('gve-b7-run').addEventListener('click',run);
+  }
+  function atr(a,i,n=14){let s=0,k=0;for(let j=Math.max(1,i-n+1);j<=i;j++){const p=a[j-1],b=a[j];s+=Math.max(b.h-b.l,Math.abs(b.h-p.c),Math.abs(b.l-p.c));k++;}return k?s/k:NaN;}
+  function pivots(a,i,depth=3){
+    if(i<depth*2)return false;
+    let hi=true,lo=true;
+    for(let j=i-depth;j<=i+depth;j++){if(j===i)continue;if(a[j].h>=a[i].h)hi=false;if(a[j].l<=a[i].l)lo=false;}
+    return {hi,lo};
+  }
+  function simulate(a,signals,cfg){
+    const trades=[];let busy=-1;
+    for(const s of signals){
+      const i=s.i;if(i<=busy||i+1>=a.length)continue;
+      const x=a[i],entry=a[i+1].o,dir=s.dir,sl=dir===1?x.l:x.h,risk=Math.abs(entry-sl);
+      if(!(risk>0))continue;
+      const tp=entry+dir*risk*cfg.target;let exit= a[a.length-1].c,exitI=a.length-1,outcome='EOD';
+      for(let j=i+1;j<a.length;j++){
+        const b=a[j],hitSL=dir===1?b.l<=sl:b.h>=sl,hitTP=dir===1?b.h>=tp:b.l<=tp;
+        if(hitSL){exit=sl;exitI=j;outcome='SL';break;}
+        if(hitTP){exit=tp;exitI=j;outcome='TP';break;}
+      }
+      const r=(exit-entry)*dir/risk;
+      trades.push({r,outcome,time:x.t,entry,sl,tp,dir});busy=exitI;
+    }
+    const w=trades.filter(t=>t.r>0),l=trades.filter(t=>t.r<0),gp=w.reduce((s,t)=>s+t.r,0),gl=Math.abs(l.reduce((s,t)=>s+t.r,0));
+    return {trades,n:trades.length,wr:trades.length?w.length/trades.length*100:0,pf:gl?gp/gl:(gp?Infinity:0),exp:trades.length?trades.reduce((s,t)=>s+t.r,0)/trades.length:0};
+  }
+  function run(){
+    const a=window.GVE_BACKTEST_B5?.getBars?.()||[];
+    if(a.length<100){$('gve-b7-results').innerHTML='<div style="color:#f59e0b">សូម Import CSV ក្នុង B.5 ជាមុន និងមានយ៉ាងតិច 100 candles។</div>';return;}
+    const cfg={lookback:Math.max(5,Math.min(100,Number($('gve-b7-lookback').value)||20)),body:Math.max(.2,Number($('gve-b7-body').value)||1),target:Math.max(.5,Number($('gve-b7-target').value)||2)};
+    const buckets=Object.fromEntries(names.map(n=>[n,[]]));
+    for(let i=Math.max(cfg.lookback+5,30);i<a.length-2;i++){
+      const x=a[i],av=atr(a,i);if(!(av>0))continue;
+      let hi=-Infinity,lo=Infinity;for(let j=i-cfg.lookback;j<i;j++){hi=Math.max(hi,a[j].h);lo=Math.min(lo,a[j].l);}
+      const sweepL=x.l<lo&&x.c>lo,sweepH=x.h>hi&&x.c<hi;
+      const bull=x.c>x.o&&Math.abs(x.c-x.o)>=av*cfg.body,bear=x.c<x.o&&Math.abs(x.c-x.o)>=av*cfg.body;
+      const fvgUp=i>=2&&x.l>a[i-2].h,fvgDn=i>=2&&x.h<a[i-2].l;
+      const up=sweepL&&bull&&fvgUp, dn=sweepH&&bear&&fvgDn;
+      if(up)buckets['Liquidity Sweep + MSS'].push({i,dir:1});
+      if(dn)buckets['Liquidity Sweep + MSS'].push({i,dir:-1});
+      if(bull&&fvgUp)buckets['FVG Displacement'].push({i,dir:1});
+      if(bear&&fvgDn)buckets['FVG Displacement'].push({i,dir:-1});
+      // Turtle Soup proxy: sweep of prior range followed by close back inside.
+      if(sweepL&&x.c>x.o)buckets['Turtle Soup proxy'].push({i,dir:1});
+      if(sweepH&&x.c<x.o)buckets['Turtle Soup proxy'].push({i,dir:-1});
+      // Breaker / mitigation proxies are intentionally crude: displacement candle revisits prior candle midpoint zone.
+      if(i>=3&&bull&&x.l<=((a[i-1].o+a[i-1].c)/2)&&x.c>a[i-1].h)buckets['Breaker proxy'].push({i,dir:1});
+      if(i>=3&&bear&&x.h>=((a[i-1].o+a[i-1].c)/2)&&x.c<a[i-1].l)buckets['Breaker proxy'].push({i,dir:-1});
+      if(i>=2&&bull&&x.l<=((a[i-1].o+a[i-1].c)/2))buckets['Mitigation proxy'].push({i,dir:1});
+      if(i>=2&&bear&&x.h>=((a[i-1].o+a[i-1].c)/2))buckets['Mitigation proxy'].push({i,dir:-1});
+      // OTE proxy: retracement into 62%-79% of the recent lookback range with directional close.
+      const range=hi-lo;
+      if(range>0&&x.c>x.o&&x.l>=lo+range*.21&&x.l<=lo+range*.38)buckets['OTE proxy'].push({i,dir:1});
+      if(range>0&&x.c<x.o&&x.h<=hi-range*.21&&x.h>=hi-range*.38)buckets['OTE proxy'].push({i,dir:-1});
+      // Time/session-dependent concepts cannot be verified without timezone/session metadata.
+      // These proxy buckets are deliberately not populated as if their defining context were known.
+    }
+    const rows=names.map(name=>({name,...simulate(a,buckets[name],cfg)}));
+    result=rows;
+    const fmt=v=>Number.isFinite(v)?v.toFixed(2):(v===Infinity?'∞':'—');
+    const html=rows.map(r=>`<tr style="border-top:1px solid var(--line,#334155)"><td style="padding:7px 3px">${esc(r.name)}</td><td align="right">${r.n}</td><td align="right">${r.n?r.wr.toFixed(1)+'%':'—'}</td><td align="right">${r.n?fmt(r.pf):'—'}</td><td align="right">${r.n?fmt(r.exp)+'R':'—'}</td></tr>`).join('');
+    $('gve-b7-results').innerHTML=`
+      <div style="font-size:11px;color:var(--mut,#94a3b8);margin-bottom:8px">Signal rule: each model bucket uses its stated simplified proxy; execution assumed next candle open, stop at signal candle extreme, target fixed at ${cfg.target}R. SL wins if both SL and TP are touched in one candle. Risk input is reserved for future account-currency simulation and does not alter R-multiple statistics.</div>
+      <div style="overflow:auto"><table style="width:100%;border-collapse:collapse;font-size:11px"><thead><tr><th align="left">Model / proxy</th><th>Trades</th><th>Win %</th><th>PF</th><th>Exp.</th></tr></thead><tbody>${html}</tbody></table></div>
+      <div style="margin-top:10px;font-size:11px">Model comparison ranks should be considered only when sample sizes are adequate. Empty model buckets mean no signals met this proxy definition, not that the ICT model never occurs.</div>
+      <button id="gve-b7-export" type="button" style="margin-top:9px;padding:8px 12px;border-radius:8px;border:1px solid var(--line,#475569);background:var(--surface2,#263244);color:var(--ink,#e5e7eb)">Export model comparison CSV</button>`;
+    $('gve-b7-export').addEventListener('click',()=>{
+      const csv=[['model','trades','win_rate_pct','profit_factor','expectancy_R'],...rows.map(r=>[r.name,r.n,r.wr,r.pf,r.exp])].map(r=>r.join(',')).join('\n');
+      const u=URL.createObjectURL(new Blob([csv],{type:'text/csv'})),el=document.createElement('a');el.href=u;el.download='gve-b7-ict-model-performance.csv';el.click();URL.revokeObjectURL(u);
+    });
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
+  window.GVE_ICT_MODELS_B7=Object.freeze({version:'B.7.0',run,getResult:()=>result});
+})();
+</script>
+
+
+<script id="gve-advanced-market-structure-b8">
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const tfData = {D1:null,H4:null,H1:null,M15:null,M5:null};
+  let structureResult = null;
+  function mount(){
+    if($('gve-b8-panel'))return;
+    const base=$('gve-b7-panel')||$('gve-b6-panel')||$('gve-b5-panel');if(!base)return;
+    const panel=document.createElement('section');
+    panel.id='gve-b8-panel';
+    panel.style.cssText='margin:16px 0;padding:14px;border:1px solid var(--line,#334155);border-radius:14px;background:var(--surface,#111827);color:var(--ink,#e5e7eb)';
+    panel.innerHTML=`
+      <b style="font-size:16px">B.8 · Advanced ICT Market Structure Engine</b>
+      <div style="font-size:11px;color:var(--mut,#94a3b8);margin:4px 0 12px">Swing structure · BOS / CHoCH / MSS · Liquidity pools · Dealing range · Optional multi-timeframe CSVs</div>
+      <div style="padding:10px;border:1px dashed var(--line,#475569);border-radius:10px">
+        <b style="font-size:12px">Import timeframe-specific OHLC CSV (optional)</b>
+        <div style="font-size:10px;color:var(--mut,#94a3b8);margin:4px 0 8px">Use separate files for each timeframe. Required columns: datetime, open, high, low, close. If not imported, that timeframe is shown as unavailable—not inferred from the base CSV.</div>
+        <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px">
+          ${['D1','H4','H1','M15','M5'].map(tf=>`<label style="font-size:11px">${tf} CSV<input id="gve-b8-${tf}" type="file" accept=".csv,.txt,text/csv" style="display:block;width:100%;font-size:10px;margin-top:4px"></label>`).join('')}
+        </div>
+        <div id="gve-b8-files" style="font-size:10px;color:var(--mut,#94a3b8);margin-top:7px">No optional timeframe files loaded.</div>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:12px">
+        <label style="font-size:11px">Swing pivot strength<input id="gve-b8-pivot" type="number" min="2" max="10" value="3" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Equal High/Low tolerance (price)<input id="gve-b8-eq" type="number" min="0.01" max="10" step="0.01" value="0.30" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Structure scan bars<input id="gve-b8-scan" type="number" min="50" max="2000" value="300" style="display:block;width:100%;padding:8px;box-sizing:border-box"></label>
+        <label style="font-size:11px">Base timeframe label<select id="gve-b8-base-tf" style="display:block;width:100%;padding:8px;box-sizing:border-box"><option>M5</option><option>M15</option><option>H1</option><option>H4</option><option>D1</option></select></label>
+      </div>
+      <button id="gve-b8-run" type="button" style="margin-top:10px;padding:10px 14px;border:0;border-radius:9px;background:#c99a2e;color:#111827;font-weight:700">Analyze Market Structure</button>
+      <div id="gve-b8-results" style="margin-top:12px"></div>
+      <div style="font-size:10px;line-height:1.5;color:var(--mut,#94a3b8);margin-top:10px">Methodology: pivot swings are confirmed only after the selected right-side bars have closed, so the event is timestamped at confirmation rather than the pivot candle. BOS / CHoCH / MSS labels are algorithmic structure interpretations, not universal definitions. Inducement is a heuristic. Premium/Discount uses the current scan-range high/low midpoint. No order execution or predictive guarantee.</div>`;
+    base.insertAdjacentElement('afterend',panel);
+    for(const tf of Object.keys(tfData))$('gve-b8-'+tf).addEventListener('change',e=>loadTF(tf,e));
+    $('gve-b8-run').addEventListener('click',run);
+  }
+  function parseCSV(text){
+    const lines=text.replace(/^\uFEFF/,'').split(/\r?\n/).filter(x=>x.trim());
+    if(lines.length<30)throw new Error('ត្រូវការយ៉ាងតិច 29 candles និង Header។');
+    const sep=(lines[0].match(/;/g)||[]).length>(lines[0].match(/,/g)||[]).length?';':',';
+    const h=lines[0].split(sep).map(x=>x.trim().toLowerCase().replace(/^["']|["']$/g,''));
+    const idx=names=>h.findIndex(x=>names.includes(x));
+    const ti=idx(['datetime','timestamp','time','date','t']),oi=idx(['open','o']),hi=idx(['high','h']),li=idx(['low','l']),ci=idx(['close','c']);
+    if([ti,oi,hi,li,ci].some(x=>x<0))throw new Error('CSV ត្រូវមាន datetime, open, high, low, close។');
+    const rows=[];
+    for(const line of lines.slice(1)){
+      const v=line.split(sep).map(x=>x.trim().replace(/^["']|["']$/g,''));
+      const t=Date.parse(v[ti].replace(' ','T')+(/[zZ]|[+-]\d\d:?\d\d$/.test(v[ti])?'':'Z'));
+      const o=Number(v[oi]),high=Number(v[hi]),low=Number(v[li]),c=Number(v[ci]);
+      if(Number.isFinite(t)&&[o,high,low,c].every(Number.isFinite)&&high>=Math.max(o,c,low)&&low<=Math.min(o,c,high))rows.push({t,o,h:high,l:low,c});
+    }
+    rows.sort((a,b)=>a.t-b.t);
+    const out=rows.filter((x,i)=>!i||x.t!==rows[i-1].t);
+    if(out.length<25)throw new Error('Valid candles មិនគ្រប់គ្រាន់។');
+    return out;
+  }
+  async function loadTF(tf,e){
+    const f=e.target.files?.[0];if(!f)return;
+    try{tfData[tf]=parseCSV(await f.text());}
+    catch(err){tfData[tf]=null;alert(tf+' CSV: '+err.message);}
+    $('gve-b8-files').textContent=Object.entries(tfData).filter(([,v])=>v).map(([k,v])=>k+': '+v.length+' candles').join(' · ')||'No optional timeframe files loaded.';
+  }
+  function pivots(a,left,right){
+    const highs=[],lows=[];
+    for(let i=left;i<a.length-right;i++){
+      let ph=true,pl=true;
+      for(let j=i-left;j<=i+right;j++){if(j===i)continue;if(a[j].h>=a[i].h)ph=false;if(a[j].l<=a[i].l)pl=false;}
+      if(ph)highs.push({i,confirm:i+right,price:a[i].h,t:a[i].t});
+      if(pl)lows.push({i,confirm:i+right,price:a[i].l,t:a[i].t});
+    }
+    return {highs,lows};
+  }
+  function analyze(a,cfg){
+    const data=a.slice(-cfg.scan),p=pivots(data,cfg.pivot,cfg.pivot);
+    let trend='NEUTRAL',lastBreak=null;const events=[],usedH=new Set(),usedL=new Set();
+    for(let i=cfg.pivot*2;i<data.length;i++){
+      const prevTrend=trend;
+      const hs=p.highs.filter(x=>x.confirm<=i&&!usedH.has(x.i));
+      const ls=p.lows.filter(x=>x.confirm<=i&&!usedL.has(x.i));
+      const lastH=hs[hs.length-1],lastL=ls[ls.length-1];
+      if(lastH&&data[i].c>lastH.price){
+        usedH.add(lastH.i);const kind=trend==='BEARISH'?'CHoCH':(trend==='BULLISH'?'BOS':'BOS');
+        trend='BULLISH';lastBreak={kind,dir:'BULLISH',price:lastH.price,time:data[i].t};
+        events.push({...lastBreak,index:i,level:'Swing High'});
+      } else if(lastL&&data[i].c<lastL.price){
+        usedL.add(lastL.i);const kind=trend==='BULLISH'?'CHoCH':(trend==='BEARISH'?'BOS':'BOS');
+        trend='BEARISH';lastBreak={kind,dir:'BEARISH',price:lastL.price,time:data[i].t};
+        events.push({...lastBreak,index:i,level:'Swing Low'});
+      }
+      if(prevTrend!==trend&&prevTrend!=='NEUTRAL'&&events.length){
+        const ev=events[events.length-1];ev.kind='MSS / '+ev.kind;
+      }
+    }
+    const rangeHigh=Math.max(...data.map(x=>x.h)),rangeLow=Math.min(...data.map(x=>x.l)),mid=(rangeHigh+rangeLow)/2,last=data[data.length-1];
+    const premiumDiscount=last.c>mid?'PREMIUM':last.c<mid?'DISCOUNT':'EQUILIBRIUM';
+    function equalPools(points){
+      const pools=[];
+      for(let i=0;i<points.length;i++)for(let j=i+1;j<points.length;j++){
+        if(Math.abs(points[i].price-points[j].price)<=cfg.eq){
+          pools.push({price:(points[i].price+points[j].price)/2,count:2,first:points[i].t,last:points[j].t});
+          break;
+        }
+      }
+      return pools.slice(-12);
+    }
+    const eqh=equalPools(p.highs),eql=equalPools(p.lows);
+    const recentHigh=p.highs.slice(-2),recentLow=p.lows.slice(-2);
+    let inducement='NOT IDENTIFIED';
+    if(lastBreak){
+      const opposite=lastBreak.dir==='BULLISH'?recentLow:recentHigh;
+      if(opposite.length>=2)inducement='POSSIBLE — internal swing before structure break';
+    }
+    const liquidity=[];
+    p.highs.slice(-10).forEach(x=>liquidity.push({side:'BSL candidate',price:x.price,t:x.t}));
+    p.lows.slice(-10).forEach(x=>liquidity.push({side:'SSL candidate',price:x.price,t:x.t}));
+    return {trend,lastBreak,events:events.slice(-15).reverse(),rangeHigh,rangeLow,mid,premiumDiscount,eqh,eql,inducement,liquidity,last,swings:{highs:p.highs.length,lows:p.lows.length}};
+  }
+  function run(){
+    const baseTF=$('gve-b8-base-tf').value;
+    const a=tfData[baseTF]||(window.GVE_BACKTEST_B5?.getBars?.()||[]);
+    if(a.length<30){$('gve-b8-results').innerHTML='<div style="color:#f59e0b">សូម Import Historical CSV ក្នុង B.5 ឬ B.8 timeframe មុន។</div>';return;}
+    const cfg={pivot:Math.max(2,Math.min(10,Number($('gve-b8-pivot').value)||3)),eq:Math.max(.01,Number($('gve-b8-eq').value)||.3),scan:Math.max(50,Math.min(2000,Number($('gve-b8-scan').value)||300))};
+    const r=analyze(a,cfg);structureResult=r;
+    const fmt=n=>Number(n).toFixed(2),lastEvent=r.lastBreak?`${r.lastBreak.kind} · ${r.lastBreak.dir} @ ${fmt(r.lastBreak.price)}`:'No confirmed break';
+    const tfRows=['D1','H4','H1','M15','M5'].map(tf=>{
+      const d=tfData[tf];
+      if(!d)return `<tr><td>${tf}</td><td colspan="3" style="color:var(--mut,#94a3b8)">Not imported</td></tr>`;
+      const z=analyze(d,cfg);return `<tr><td>${tf}</td><td>${z.trend}</td><td>${z.premiumDiscount}</td><td>${z.lastBreak?z.lastBreak.kind:'—'}</td></tr>`;
+    }).join('');
+    const events=r.events.map(e=>`<tr style="border-top:1px solid var(--line,#334155)"><td>${new Date(e.time).toISOString().slice(0,16).replace('T',' ')}</td><td>${esc(e.kind)}</td><td>${e.dir}</td><td>${fmt(e.price)}</td></tr>`).join('')||'<tr><td colspan="4">No structure break detected in selected scan window.</td></tr>';
+    const pools=(arr,label)=>arr.length?arr.map(x=>fmt(x.price)).join(' · '):'None detected';
+    $('gve-b8-results').innerHTML=`
+      <div style="display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px">
+        <div style="padding:9px;background:var(--surface2,#263244);border-radius:9px"><small>Structure Bias (${baseTF})</small><b style="display:block;margin-top:3px">${r.trend}</b></div>
+        <div style="padding:9px;background:var(--surface2,#263244);border-radius:9px"><small>Premium / Discount</small><b style="display:block;margin-top:3px">${r.premiumDiscount}</b></div>
+        <div style="padding:9px;background:var(--surface2,#263244);border-radius:9px"><small>Dealing Range High / Low</small><b style="display:block;margin-top:3px">${fmt(r.rangeHigh)} / ${fmt(r.rangeLow)}</b></div>
+        <div style="padding:9px;background:var(--surface2,#263244);border-radius:9px"><small>Equilibrium (50%)</small><b style="display:block;margin-top:3px">${fmt(r.mid)}</b></div>
+        <div style="padding:9px;background:var(--surface2,#263244);border-radius:9px"><small>Last Structure Event</small><b style="display:block;margin-top:3px">${esc(lastEvent)}</b></div>
+        <div style="padding:9px;background:var(--surface2,#263244);border-radius:9px"><small>Inducement</small><b style="display:block;margin-top:3px">${esc(r.inducement)}</b></div>
+      </div>
+      <b style="display:block;margin:12px 0 6px">Multi-Timeframe Structure</b>
+      <div style="overflow:auto"><table style="width:100%;font-size:11px;border-collapse:collapse"><thead><tr><th align="left">TF</th><th>Bias</th><th>PD</th><th>Last Event</th></tr></thead><tbody>${tfRows}</tbody></table></div>
+      <div style="font-size:11px;margin-top:9px">Equal High pools: ${esc(pools(r.eqh))}<br>Equal Low pools: ${esc(pools(r.eql))}<br>Confirmed swing highs: ${r.swings.highs} · swing lows: ${r.swings.lows}</div>
+      <b style="display:block;margin:12px 0 6px">Recent BOS / CHoCH / MSS Events</b>
+      <div style="overflow:auto;max-height:240px"><table style="width:100%;font-size:10px;border-collapse:collapse"><thead><tr><th align="left">Confirmed at (UTC)</th><th>Event</th><th>Direction</th><th>Level</th></tr></thead><tbody>${events}</tbody></table></div>
+      <div style="font-size:10px;color:var(--mut,#94a3b8);margin-top:8px">Liquidity mapping lists confirmed swing highs/lows as BSL/SSL candidates; equal pools are heuristic clusters. Inducement label is only a possible internal-swing heuristic, not proof of engineered liquidity.</div>`;
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();
+  window.GVE_MARKET_STRUCTURE_B8=Object.freeze({version:'B.8.0',run,getResult:()=>structureResult});
+})();
+</script>
+
+
+<section id="gve-entry-b9" class="section" style="margin:18px 0;padding:16px;border:1px solid var(--border,#344054);border-radius:14px;background:var(--card,#111827);color:var(--text,#e5e7eb)">
+  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between">
+    <div><div style="font-size:11px;letter-spacing:.12em;color:var(--mut,#94a3b8)">ENGINE B.9</div><h2 style="margin:4px 0">Advanced ICT Entry Model Engine</h2><div style="font-size:12px;color:var(--mut,#94a3b8)">HTF Bias → Liquidity Sweep → MSS → Displacement → FVG → Entry Validation</div></div>
+    <span style="padding:5px 9px;border-radius:20px;background:#334155;font-size:11px">Decision support · No broker execution</span>
+  </div>
+  <p style="font-size:12px;line-height:1.65;color:var(--mut,#94a3b8)">នាំចូល CSV ដាច់ដោយឡែកសម្រាប់ H1, M15 និង M5។ Engine ប្រើ candle ដែលបានបិទប៉ុណ្ណោះ និងបង្ហាញ BUY / SELL តែពេល Gate សំខាន់ៗឆ្លងកាត់ទាំងអស់។ បើទិន្នន័យមិនគ្រប់គ្រាន់ ឬលក្ខខណ្ឌមិនច្បាស់ វានឹងបង្ហាញ WAIT។</p>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:10px;margin:12px 0">
+    <label style="font-size:12px">H1 CSV (HTF Bias)<input id="gveB9H1" type="file" accept=".csv,text/csv" style="display:block;width:100%;margin-top:6px"></label>
+    <label style="font-size:12px">M15 CSV (Context)<input id="gveB9M15" type="file" accept=".csv,text/csv" style="display:block;width:100%;margin-top:6px"></label>
+    <label style="font-size:12px">M5 CSV (Entry)<input id="gveB9M5" type="file" accept=".csv,text/csv" style="display:block;width:100%;margin-top:6px"></label>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:10px 0">
+    <label style="font-size:12px">Displacement / ATR <select id="gveB9Disp" style="display:block;margin-top:5px;padding:7px;background:#1e293b;color:inherit;border:1px solid #475569;border-radius:7px"><option value="0.8">0.8×</option><option value="1" selected>1.0×</option><option value="1.2">1.2×</option></select></label>
+    <label style="font-size:12px">Liquidity lookback <select id="gveB9Lookback" style="display:block;margin-top:5px;padding:7px;background:#1e293b;color:inherit;border:1px solid #475569;border-radius:7px"><option>10</option><option selected>20</option><option>30</option></select></label>
+    <label style="font-size:12px">Minimum score <input id="gveB9Score" type="number" min="60" max="100" step="5" value="80" style="display:block;width:90px;margin-top:5px;padding:7px;background:#1e293b;color:inherit;border:1px solid #475569;border-radius:7px"></label>
+    <button id="gveB9Run" type="button" style="padding:9px 14px;border:0;border-radius:8px;background:#d4af37;color:#111827;font-weight:700">RUN ENTRY VALIDATION</button>
+    <button id="gveB9Clear" type="button" style="padding:9px 14px;border:1px solid #64748b;border-radius:8px;background:transparent;color:inherit">CLEAR DATA</button>
+  </div>
+  <div id="gveB9Status" role="status" style="padding:12px;border-radius:10px;background:#1e293b;margin:12px 0">
+    <div style="font-size:11px;color:#94a3b8">CURRENT DECISION</div><div id="gveB9Decision" style="font-size:25px;font-weight:800;margin:3px 0">WAIT</div><div id="gveB9Summary" style="font-size:12px">Import valid H1, M15 and M5 candle CSV files to begin.</div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:8px">
+    <div style="padding:10px;background:#1e293b;border-radius:8px"><small>H1 Bias</small><b id="gveB9Bias" style="display:block;margin-top:4px">—</b></div>
+    <div style="padding:10px;background:#1e293b;border-radius:8px"><small>Setup Score</small><b id="gveB9ScoreOut" style="display:block;margin-top:4px">—</b></div>
+    <div style="padding:10px;background:#1e293b;border-radius:8px"><small>Entry Zone</small><b id="gveB9Entry" style="display:block;margin-top:4px">—</b></div>
+    <div style="padding:10px;background:#1e293b;border-radius:8px"><small>Stop Loss</small><b id="gveB9SL" style="display:block;margin-top:4px">—</b></div>
+    <div style="padding:10px;background:#1e293b;border-radius:8px"><small>TP1 / TP2</small><b id="gveB9TP" style="display:block;margin-top:4px">—</b></div>
+  </div>
+  <h3 style="font-size:14px;margin:16px 0 8px">ICT Confirmation Checklist</h3>
+  <div id="gveB9Checks" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:7px;font-size:12px"><div>○ H1 directional bias</div><div>○ Liquidity sweep</div><div>○ MSS after sweep</div><div>○ Displacement</div><div>○ FVG entry zone</div><div>○ Premium / Discount context</div></div>
+  <div id="gveB9Reasons" style="font-size:12px;line-height:1.6;margin-top:12px;color:var(--mut,#94a3b8)">No analysis has been run.</div>
+  <div style="font-size:10px;line-height:1.6;color:var(--mut,#94a3b8);margin-top:12px">Method limits: This is a transparent OHLC heuristic, not proof of institutional intent, real Bid/Ask Delta, COMEX Footprint, DOM, or broker liquidity. H1 bias uses a simple recent-close/swing comparison; MSS, FVG, displacement and dealing-range location use explicit candle rules. CSV timestamps must be chronological and consistently formatted. Verify all levels on the chart. This module does not place trades.</div>
+</section>
+
+
+<script id="gve-entry-model-b9">
+(function(){
+ 'use strict';
+ const $=id=>document.getElementById(id);
+ const state={h1:null,m15:null,m5:null,result:null};
+ const num=v=>Number(v);
+ function parseCSV(text){
+   const lines=text.replace(/^\uFEFF/,'').trim().split(/\r?\n/).filter(Boolean);
+   if(lines.length<22) throw new Error('ត្រូវការ Header និងយ៉ាងហោចណាស់ 21 candles។');
+   const split=line=>line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map(x=>x.trim().replace(/^"|"$/g,''));
+   const heads=split(lines[0]).map(x=>x.toLowerCase());
+   const idx={}; ['open','high','low','close'].forEach(k=>idx[k]=heads.indexOf(k));
+   if(Object.values(idx).some(v=>v<0)) throw new Error('CSV ត្រូវមាន columns: open, high, low, close (time optional)។');
+   const ti=heads.findIndex(x=>['time','datetime','timestamp','date'].includes(x));
+   const rows=lines.slice(1).map((line,i)=>{
+     const a=split(line), c={open:num(a[idx.open]),high:num(a[idx.high]),low:num(a[idx.low]),close:num(a[idx.close]),time:ti>=0?a[ti]:String(i+1)};
+     if(![c.open,c.high,c.low,c.close].every(Number.isFinite)||c.high<c.low||c.high<Math.max(c.open,c.close)||c.low>Math.min(c.open,c.close)) throw new Error('OHLC មិនត្រឹមត្រូវ នៅ row '+(i+2));
+     return c;
+   });
+   if(rows.length<20) throw new Error('ត្រូវការ 20 candles ឬច្រើនជាងនេះ។');
+   return rows;
+ }
+ async function loadFile(id,key){
+   const f=$(id).files&&$(id).files[0]; if(!f) return;
+   try{state[key]=parseCSV(await f.text());$('gveB9Summary').textContent=key.toUpperCase()+' loaded: '+state[key].length+' candles.';}
+   catch(e){state[key]=null;$('gveB9Summary').textContent=key.toUpperCase()+' CSV error: '+e.message;}
+ }
+ function avgRange(a,end,n){const s=a.slice(Math.max(0,end-n),end);return s.length?s.reduce((z,c)=>z+(c.high-c.low),0)/s.length:0;}
+ function biasOf(a){
+   if(!a||a.length<20)return 'UNKNOWN';
+   const recent=a.slice(-10), prior=a.slice(-20,-10);
+   const r=recent.reduce((s,c)=>s+c.close,0)/recent.length,p=prior.reduce((s,c)=>s+c.close,0)/prior.length;
+   const hi1=Math.max(...recent.map(c=>c.high)),hi0=Math.max(...prior.map(c=>c.high));
+   const lo1=Math.min(...recent.map(c=>c.low)),lo0=Math.min(...prior.map(c=>c.low));
+   if(r>p&&hi1>hi0&&lo1>lo0)return 'BULLISH';
+   if(r<p&&hi1<hi0&&lo1<lo0)return 'BEARISH';
+   return 'NEUTRAL';
+ }
+ function scanEntry(a,look,dispMult){
+   const end=a.length-1, start=Math.max(look,end-60);
+   const atr=avgRange(a,end,14);
+   if(end<look+8||!atr)return {error:'M5 data មិនគ្រប់គ្រាន់សម្រាប់ scan។'};
+   let found=null;
+   for(let i=Math.max(start+6,look);i<=end;i++){
+     const c=a[i], prior=a.slice(Math.max(0,i-look),i);
+     const priorHigh=Math.max(...prior.map(x=>x.high)),priorLow=Math.min(...prior.map(x=>x.low));
+     const sweptDown=c.low<priorLow&&c.close>priorLow;
+     const sweptUp=c.high>priorHigh&&c.close<priorHigh;
+     if(!sweptDown&&!sweptUp) continue;
+     const dir=sweptDown?'BUY':'SELL';
+     const post=a.slice(i+1,Math.min(end+1,i+7));
+     for(let j=0;j<post.length;j++){
+       const k=i+1+j, m=post[j], before=a.slice(Math.max(i+1,k-5),k);
+       if(before.length<3)continue;
+       const mss=dir==='BUY'?m.close>Math.max(...before.map(x=>x.high)):m.close<Math.min(...before.map(x=>x.low));
+       const displacement=Math.abs(m.close-m.open)>=avgRange(a,k,14)*dispMult && (dir==='BUY'?m.close>m.open:m.close<m.open);
+       if(!mss||!displacement)continue;
+       const fvg=dir==='BUY'?(k>=2&&a[k].low>a[k-2].high):(k>=2&&a[k].high<a[k-2].low);
+       if(!fvg)continue;
+       const zLow=dir==='BUY'?a[k-2].high:a[k].high;
+       const zHigh=dir==='BUY'?a[k].low:a[k-2].low;
+       if(!(Number.isFinite(zLow)&&Number.isFinite(zHigh)&&zHigh>zLow))continue;
+       found={dir,sweepIndex:i,mssIndex:k,entry:(zLow+zHigh)/2,zoneLow:zLow,zoneHigh:zHigh,atr,sweepExtreme:dir==='BUY'?c.low:c.high,signalClose:m.close,rangeHigh:Math.max(...a.slice(Math.max(0,k-20),k+1).map(x=>x.high)),rangeLow:Math.min(...a.slice(Math.max(0,k-20),k+1).map(x=>x.low)),fvg:true,mss:true,displacement:true};
+     }
+   }
+   return found||{error:'រកមិនឃើញ sequence Sweep → MSS → Displacement → FVG ក្នុង candles ចុងក្រោយ។'};
+ }
+ function render(result){
+   state.result=result;
+   $('gveB9Decision').textContent=result.decision;
+   $('gveB9Decision').style.color=result.decision==='BUY'?'#22c55e':result.decision==='SELL'?'#f87171':'#fbbf24';
+   $('gveB9Bias').textContent=result.bias;
+   $('gveB9ScoreOut').textContent=result.score+' / 100';
+   $('gveB9Entry').textContent=result.plan?result.plan.entry.toFixed(2):'—';
+   $('gveB9SL').textContent=result.plan?result.plan.sl.toFixed(2):'—';
+   $('gveB9TP').textContent=result.plan?result.plan.tp1.toFixed(2)+' / '+result.plan.tp2.toFixed(2):'—';
+   $('gveB9Summary').textContent=result.summary;
+   const names=['H1 directional bias','Liquidity sweep','MSS after sweep','Displacement','FVG entry zone','Premium / Discount context'];
+   $('gveB9Checks').innerHTML=names.map((n,i)=>'<div style="padding:7px;border-radius:7px;background:#1e293b">'+(result.checks[i]?'✓ ':'✕ ')+n+'</div>').join('');
+   $('gveB9Reasons').textContent=result.reasons.join(' · ');
+ }
+ function run(){
+   if(!state.h1||!state.m15||!state.m5){$('gveB9Summary').textContent='សូម Import H1, M15 និង M5 CSV ទាំងបីជាមុនសិន។';return;}
+   const bias=biasOf(state.h1), look=Number($('gveB9Lookback').value), mult=Number($('gveB9Disp').value), minScore=Math.max(60,Math.min(100,Number($('gveB9Score').value)||80));
+   const s=scanEntry(state.m5,look,mult);
+   if(s.error){render({decision:'WAIT',bias,score:0,summary:s.error,checks:[bias!=='UNKNOWN'&&bias!=='NEUTRAL',false,false,false,false,false],reasons:[s.error],plan:null});return;}
+   const aligned=(bias==='BULLISH'&&s.dir==='BUY')||(bias==='BEARISH'&&s.dir==='SELL');
+   const m15bias=biasOf(state.m15), contextAligned=m15bias==='NEUTRAL'||(s.dir==='BUY'&&m15bias==='BULLISH')||(s.dir==='SELL'&&m15bias==='BEARISH');
+   const mid=(s.rangeHigh+s.rangeLow)/2, pd=s.dir==='BUY'?s.entry<=mid:s.entry>=mid;
+   const checks=[aligned,s.sweepIndex<s.mssIndex,s.mss,s.displacement,s.fvg,pd];
+   const weights=[25,20,20,15,10,10],score=checks.reduce((v,x,i)=>v+(x?weights[i]:0),0);
+   const risk=Math.abs(s.entry-s.sweepExtreme),validRisk=risk>0&&risk<=s.atr*3.5,contextOK=contextAligned;
+   const qualified=checks.every(Boolean)&&validRisk&&contextOK&&score>=minScore;
+   const sl=s.dir==='BUY'?s.sweepExtreme-s.atr*.12:s.sweepExtreme+s.atr*.12;
+   const actualRisk=Math.abs(s.entry-sl);
+   const tp1=s.dir==='BUY'?s.entry+actualRisk*2:s.entry-actualRisk*2;
+   const tp2=s.dir==='BUY'?s.entry+actualRisk*3:s.entry-actualRisk*3;
+   const reasons=[]; if(!aligned)reasons.push('HTF bias មិនស្របទិស');if(!contextOK)reasons.push('M15 context មិនស្រប');if(!pd)reasons.push('Entry មិនស្ថិតក្នុង Premium/Discount ដែលត្រូវការ');if(!validRisk)reasons.push('Stop distance មិនសមស្រប');if(score<minScore)reasons.push('Score ទាបជាងកម្រិតកំណត់');if(!qualified)reasons.push('Gate មួយ ឬច្រើនមិនឆ្លងកាត់');
+   if(qualified)reasons.push('គ្រប់ Gate បានឆ្លងកាត់តាម OHLC heuristic; ត្រូវពិនិត្យ chart និង execution conditions');
+   render({decision:qualified?s.dir:'WAIT',bias,score,summary:qualified?'Setup qualified តាម rule set បច្ចុប្បន្ន។ នេះមិនមែនជាការធានា ឬ live execution signal ទេ.':'Setup មិនទាន់ qualified។ ប្រើ WAIT រហូតដល់ Gate ទាំងអស់ឆ្លងកាត់។',checks,reasons,plan:qualified?{entry:s.entry,sl,tp1,tp2}:null});
+ }
+ ['gveB9H1','gveB9M15','gveB9M5'].forEach((id,i)=>$(id).addEventListener('change',()=>loadFile(id,['h1','m15','m5'][i])));
+ $('gveB9Run').addEventListener('click',run);
+ $('gveB9Clear').addEventListener('click',()=>{state.h1=state.m15=state.m5=state.result=null;['gveB9H1','gveB9M15','gveB9M5'].forEach(id=>$(id).value='');render({decision:'WAIT',bias:'—',score:0,summary:'Data cleared. Import CSV files to begin.',checks:[false,false,false,false,false,false],reasons:['No data loaded'],plan:null});});
+ window.GVE_ENTRY_B9=Object.freeze({version:'B.9.0',run,getState:()=>({loaded:{H1:!!state.h1,M15:!!state.m15,M5:!!state.m5},result:state.result})});
 })();
 </script>
 
