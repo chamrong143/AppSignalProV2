@@ -1,7 +1,7 @@
 {
-  "name": "ORDER FLOW PRO",
-  "short_name": "ORDER FLOW",
-  "description": "Institutional ICT & Order Flow Trading Terminal",
+  "name": "ICT SIGNAL PRO",
+  "short_name": "ICT SIGNAL",
+  "description": "Institutional ICT & SMC Trading Signal Terminal",
   "start_url": "./index.html",
   "scope": "./",
   "display": "standalone",
