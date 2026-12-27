@@ -1,4 +1,4 @@
-const CACHE = 'ofp-v6.72-shell';
+const CACHE = 'ofp-v6.74-shell';
 const SHELL = [
   './',
   './index.html',

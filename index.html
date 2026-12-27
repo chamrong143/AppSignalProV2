@@ -7496,7 +7496,7 @@ cls += ' conf'; tagCls += ' gd'; tagTxt = '⚠ CONFLICT · ICT ≠ Order Flow';
 } else if (ictDir) {
 tagCls += ictDir === 1 ? ' up' : ' dn'; tagTxt = '⚡ ICT ' + (ictDir === 1 ? 'BUY' : 'SELL') + ' READY';
 } else if (ofDir) {
-tagCls += ofDir === 1 ? ' up' : ' dn'; tagTxt = '⚡ ORDER FLOW ' + (ofDir === 1 ? 'BUY' : 'SELL') + ' READY';
+tagCls += ofDir === 1 ? ' up' : ' dn'; tagTxt = '⚡ ICT SIGNAL ' + (ofDir === 1 ? 'BUY' : 'SELL') + ' READY';
 }
 const ictMode = store.get('confirm', true) ? 'Confirm Close' : 'Limit Zone';
 const ictMdl = top && top.models ? top.models.filter(m => m.ok).map(m => m.key.toUpperCase()).slice(0, 2).join('+') : '';
@@ -9199,7 +9199,7 @@ function fastPulseHTML(s) {
   const imbPct = Math.min(96, Math.max(18, Math.round((ratio / (ratio + 1)) * 100)));
   const lbl = s && !s.neutral ? (s.dir === 1 ? `LIQUIDITY PULSE: ${cf}% BUY INFLOW` : `LIQUIDITY PULSE: ${cf}% SELL OUTFLOW`) : `LIQUIDITY PULSE: ${cf}% SCANNING`;
   const r = 15, circ = 2 * Math.PI * r, dash = (cf / 100) * circ;
-  return `<div class="pulse-box"><div class="pulse-top"><span>ORDER FLOW LIQUIDITY PULSE${domSrc}</span><b style="color:${buyBias ? 'var(--up)' : 'var(--dn)'}">${lbl}</b></div><div class="pulse-bars">${barHTML}</div><div class="depth-strip"><div class="depth-ring"><svg viewBox="0 0 38 38" width="36" height="36"><circle cx="19" cy="19" r="${r}" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="4"/><circle cx="19" cy="19" r="${r}" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 19 19)"/></svg><div><small>EXECUTION PROB</small><b>${cf}%</b></div></div><div class="depth-imb"><small>IMBALANCE RATIO${domSrc}</small><b>${ratio.toFixed(2)}x ${buyBias ? 'BUY' : 'SELL'}</b><div class="imb-bar"><i style="width:${imbPct}%;background:${buyBias ? 'linear-gradient(90deg,#38bdf8,#2ee6b0)' : 'linear-gradient(90deg,#fb7185,#f59e0b)'}"></i></div></div></div></div>`;
+  return `<div class="pulse-box"><div class="pulse-top"><span>ICT SIGNAL LIQUIDITY PULSE${domSrc}</span><b style="color:${buyBias ? 'var(--up)' : 'var(--dn)'}">${lbl}</b></div><div class="pulse-bars">${barHTML}</div><div class="depth-strip"><div class="depth-ring"><svg viewBox="0 0 38 38" width="36" height="36"><circle cx="19" cy="19" r="${r}" fill="none" stroke="rgba(148,163,184,0.18)" stroke-width="4"/><circle cx="19" cy="19" r="${r}" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" stroke-dasharray="${dash.toFixed(1)} ${circ.toFixed(1)}" transform="rotate(-90 19 19)"/></svg><div><small>EXECUTION PROB</small><b>${cf}%</b></div></div><div class="depth-imb"><small>IMBALANCE RATIO${domSrc}</small><b>${ratio.toFixed(2)}x ${buyBias ? 'BUY' : 'SELL'}</b><div class="imb-bar"><i style="width:${imbPct}%;background:${buyBias ? 'linear-gradient(90deg,#38bdf8,#2ee6b0)' : 'linear-gradient(90deg,#fb7185,#f59e0b)'}"></i></div></div></div></div>`;
 }
 function renderFastSignal() {
 const el = $('#cxfast');
@@ -12129,14 +12129,14 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) rech
   var g = document.getElementById('gate');
   if (g && !window.__curEmail && !g.children.length) {
     g.hidden = false;
-    g.innerHTML = '<div class="gcard" style="text-align:center;padding:34px 24px"><div class="brand"><i></i><span>ORDER <b>FLOW</b></span></div><p style="color:var(--mut);font-size:13.5px;margin:14px 0 0">⏳ កំពុងពិនិត្យគណនី និងភ្ជាប់ប្រព័ន្ធ…</p></div>';
+    g.innerHTML = '<div class="gcard" style="text-align:center;padding:34px 24px"><div class="brand"><i></i><span>ICT <b>SIGNAL</b></span></div><p style="color:var(--mut);font-size:13.5px;margin:14px 0 0">⏳ កំពុងពិនិត្យគណនី និងភ្ជាប់ប្រព័ន្ធ…</p></div>';
   }
   setTimeout(function () {
     if (window.__fbModuleOk) return;
     var g2 = document.getElementById('gate');
     if (g2) {
       g2.hidden = false;
-      g2.innerHTML = '<div class="gcard" style="text-align:center;padding:30px 22px"><div class="brand"><i></i><span>ORDER <b>FLOW</b></span></div><h1 style="margin-top:8px">មិនអាចភ្ជាប់ប្រព័ន្ធ Login</h1><p style="color:var(--mut);font-size:13px;line-height:1.5;margin:8px 0 16px">អ៊ីនធឺណិតយឺត ឬការភ្ជាប់ Firebase ត្រូវបានរារាំង។ សូមពិនិត្យអ៊ីនធឺណិត ហើយសាកល្បងម្តងទៀត។</p><button type="button" class="btn" onclick="location.reload()">🔄 សាកល្បងម្តងទៀត</button></div>';
+      g2.innerHTML = '<div class="gcard" style="text-align:center;padding:30px 22px"><div class="brand"><i></i><span>ICT <b>SIGNAL</b></span></div><h1 style="margin-top:8px">មិនអាចភ្ជាប់ប្រព័ន្ធ Login</h1><p style="color:var(--mut);font-size:13px;line-height:1.5;margin:8px 0 16px">អ៊ីនធឺណិតយឺត ឬការភ្ជាប់ Firebase ត្រូវបានរារាំង។ សូមពិនិត្យអ៊ីនធឺណិត ហើយសាកល្បងម្តងទៀត។</p><button type="button" class="btn" onclick="location.reload()">🔄 សាកល្បងម្តងទៀត</button></div>';
     }
   }, 8000);
 })();
@@ -12285,7 +12285,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden) rech
     },
     {
       ic: '📊',
-      tag: 'ជំហាន ២ / ៣ · FOOTPRINT & ORDER FLOW',
+      tag: 'ជំហាន ២ / ៣ · FOOTPRINT & ICT SIGNAL',
       title: 'អាន Footprint និងសម្ពាធទិញ/លក់',
       desc: 'ប្រើក្រាហ្វ Footprint (FP) និង Order Flow ដើម្បីផ្ទៀងផ្ទាត់កម្លាំងអ្នកទិញ និងអ្នកលក់ពិតប្រាកដ។',
       pts: ['• Bid × Ask & Net Delta៖ មើលថាតើកម្លាំងទិញ ឬលក់កំពុងគ្រប់គ្រងទីផ្សារ', '• STK (Stacked Imbalance)៖ តំបន់គាំទ្រ/ទប់កម្រិតស្ថាប័ន', '• Absorption & Sweep៖ សញ្ញាស្រូបយក Liquidity មុនពេលប្តូរទិស']
@@ -13260,7 +13260,7 @@ window.__openExecModal = function(s) {
 
 <style id="v623-cross-device-design">
 /* =========================================================
-   ORDER FLOW PRO v6.40 — Adaptive Design
+   ICT SIGNAL PRO v6.40 — Adaptive Design
    Tailored for Android, iOS (Safari/PWA) & Desktop/Computer
    ========================================================= */
 :root{
@@ -13651,7 +13651,76 @@ header.top{
   const isChartOn = () => sGet('ict_chart', true) !== false;
   const isAutoOn = () => sGet('ict_auto', true) !== false;
   const isVoiceOn = () => sGet('ict_voice', true) !== false;
-  let _lastSpoken = '', _lastSpokenAt = 0;
+  let _lastSpoken = '', _lastSpokenAt = 0, _ictVoiceTimer = null;
+  let _cachedEnVoice = null;
+  function pickClearEnVoice(synth) {
+    if (_cachedEnVoice) return _cachedEnVoice;
+    const voices = synth.getVoices ? synth.getVoices() : [];
+    if (!voices.length) return null;
+    const pref = [
+      v => /Google US English/i.test(v.name || ''),
+      v => /Samantha|Ava|Allison|Daniel|Serena|Karen/i.test(v.name || '') && /^en/i.test(v.lang || ''),
+      v => /Microsoft (Aria|Jenny|Guy|Zira|David)/i.test(v.name || '') && /^en/i.test(v.lang || ''),
+      v => /^en[-_]US$/i.test(v.lang || '') && v.localService !== false,
+      v => /^en[-_]US/i.test(v.lang || ''),
+      v => /^en[-_](GB|AU|CA)/i.test(v.lang || ''),
+      v => /^en/i.test(v.lang || '')
+    ];
+    for (const fn of pref) {
+      const hit = voices.find(fn);
+      if (hit) { _cachedEnVoice = hit; return hit; }
+    }
+    return null;
+  }
+  try {
+    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+      window.speechSynthesis.addEventListener && window.speechSynthesis.addEventListener('voiceschanged', () => { _cachedEnVoice = null; });
+    }
+  } catch (e) {}
+
+  function symForSpeech(raw) {
+    const s = String(raw || '').toUpperCase();
+    if (s.includes('XAU') || s.includes('GOLD')) return 'Gold';
+    if (s.includes('BTC')) return 'Bitcoin';
+    if (s.includes('EUR')) return 'Euro Dollar';
+    if (s.includes('NAS') || s.includes('NDX')) return 'Nasdaq';
+    return String(raw || 'Gold').replace(/\//g, ' ');
+  }
+
+  function pxForSpeech(val, symRaw) {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return '';
+    const s = String(symRaw || '').toUpperCase();
+    if (s.includes('EUR')) return n.toFixed(4).replace(/0+$/, '').replace(/\.$/, '');
+    if (s.includes('BTC') || s.includes('NAS')) return Math.round(n).toString();
+    const fixed = n.toFixed(1);
+    return fixed.endsWith('.0') ? fixed.slice(0, -2) : fixed;
+  }
+
+  function playAlertChime() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      const now = ctx.currentTime;
+      const o1 = ctx.createOscillator(), g1 = ctx.createGain();
+      o1.type = 'sine'; o1.frequency.setValueAtTime(660, now);
+      g1.gain.setValueAtTime(0.001, now);
+      g1.gain.exponentialRampToValueAtTime(0.16, now + 0.02);
+      g1.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+      o1.connect(g1); g1.connect(ctx.destination);
+      o1.start(now); o1.stop(now + 0.24);
+      const o2 = ctx.createOscillator(), g2 = ctx.createGain();
+      o2.type = 'sine'; o2.frequency.setValueAtTime(880, now + 0.14);
+      g2.gain.setValueAtTime(0.001, now + 0.14);
+      g2.gain.exponentialRampToValueAtTime(0.14, now + 0.16);
+      g2.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+      o2.connect(g2); g2.connect(ctx.destination);
+      o2.start(now + 0.14); o2.stop(now + 0.44);
+      setTimeout(() => { try { ctx.close(); } catch (e) {} }, 600);
+    } catch (e) {}
+  }
+
   function speakIct(text, forceSpeak) {
     if (!forceSpeak && !isVoiceOn()) return;
     if (!forceSpeak && !window.__isAdmin && !(window.__fastPaidOk && window.__fastPaidOk())) return;
@@ -13662,18 +13731,23 @@ header.top{
     _lastSpoken = text; _lastSpokenAt = now;
     try {
       const synth = window.speechSynthesis;
+      if (_ictVoiceTimer) { clearTimeout(_ictVoiceTimer); _ictVoiceTimer = null; }
       synth.cancel();
-      const u = new SpeechSynthesisUtterance(String(text));
-      const voices = synth.getVoices ? synth.getVoices() : [];
-      const kmV = voices.find(v => /^km/i.test(v.lang || ''));
-      const enV = voices.find(v => /^en[-_]US/i.test(v.lang || '')) || voices.find(v => /^en/i.test(v.lang || ''));
-      if (kmV) { u.voice = kmV; u.lang = kmV.lang; }
-      else if (enV) { u.voice = enV; u.lang = enV.lang; }
-      else { u.lang = 'en-US'; }
-      u.rate = 0.98;
-      u.pitch = 1.0;
-      u.volume = 1.0;
-      synth.speak(u);
+      if (synth.resume) synth.resume();
+      playAlertChime();
+      _ictVoiceTimer = setTimeout(() => {
+        try {
+          if (synth.resume) synth.resume();
+          const u = new SpeechSynthesisUtterance(String(text));
+          const enV = pickClearEnVoice(synth);
+          if (enV) { u.voice = enV; u.lang = enV.lang || 'en-US'; }
+          else { u.lang = 'en-US'; }
+          u.rate = 0.86;
+          u.pitch = 1.0;
+          u.volume = 1.0;
+          synth.speak(u);
+        } catch (e) {}
+      }, 360);
     } catch (e) {}
   }
   let activeSig = sGet(actKey(), null);
@@ -13749,19 +13823,20 @@ header.top{
     try {
       if (sig && isVoiceOn()) {
         const dirW = sig.dir === 1 ? 'Buy' : 'Sell';
-        const symSpk = String(sig.sym || 'Gold').replace('/', ' ');
-        const fp = v => (typeof pf === 'function') ? pf(v) : Number(v).toFixed(2);
+        const ordW = sig.isLimit ? 'Limit' : 'Market';
+        const symSpk = symForSpeech(sig.sym || 'Gold');
+        const fp = v => pxForSpeech(v, sig.sym || 'Gold');
         const st = sig.state || '';
         let sp = '';
-        if (kind === 'START') sp = `New ICT Signal. ${dirW} ${sig.isLimit ? 'Limit' : 'Market'} ${symSpk}, ${sig.title || ''}. Entry ${fp(sig.entry)}, Stop Loss ${fp(sig.sl)}, Target ${fp(sig.tp1)}.`;
-        else if (st === 'ACTIVE') sp = `${dirW} Limit filled on ${symSpk} at ${fp(sig.entry)}. Trade is now active.`;
-        else if (st === 'TP1') sp = `Take Profit 1 hit on ${symSpk}. Move Stop Loss to Break Even at ${fp(sig.entry)}.`;
-        else if (st === 'TP2') sp = `Full Take Profit 2 hit on ${symSpk}. Trade closed in profit.`;
-        else if (st === 'SL') sp = `Stop Loss hit on ${symSpk} at ${fp(sig.sl)}.`;
-        else if (st === 'BE') sp = `Break Even hit on ${symSpk}.`;
-        else if (st === 'MISSED') sp = `Setup missed on ${symSpk}. Price hit target before Limit fill.`;
-        else if (st === 'INVALIDATED') sp = `Setup invalidated on ${symSpk}. Stop Loss broken before entry.`;
-        else if (st === 'EXPIRED') sp = `Pending setup expired on ${symSpk}. Scanning for a new setup.`;
+        if (kind === 'START') sp = `Attention. ${dirW} ${ordW} on ${symSpk}. Entry, ${fp(sig.entry)}. Stop loss, ${fp(sig.sl)}. Target, ${fp(sig.tp1)}.`;
+        else if (st === 'ACTIVE') sp = `${dirW} order filled on ${symSpk}. Entry, ${fp(sig.entry)}. Trade active.`;
+        else if (st === 'TP1') sp = `Take profit one hit on ${symSpk}. Move stop loss to break even, at ${fp(sig.entry)}.`;
+        else if (st === 'TP2') sp = `Full take profit hit on ${symSpk}. Trade closed in profit.`;
+        else if (st === 'SL') sp = `Stop loss hit on ${symSpk}, at ${fp(sig.sl)}.`;
+        else if (st === 'BE') sp = `Break even hit on ${symSpk}.`;
+        else if (st === 'MISSED') sp = `Setup missed on ${symSpk}. Price reached target before entry.`;
+        else if (st === 'INVALIDATED') sp = `Setup cancelled on ${symSpk}. Stop loss broken before entry.`;
+        else if (st === 'EXPIRED') sp = `Pending setup expired on ${symSpk}.`;
         if (sp) speakIct(sp, false);
       }
     } catch (e) {}
@@ -14455,7 +14530,7 @@ header.top{
           if (typeof toast === 'function') {
             const fpx0 = v => (typeof pf === 'function') ? pf(v) : Number(v).toFixed(2);
             toast('🏦 ICT Auto-Scan: ' + (best.dir === 1 ? '▲ BUY ' : '▼ SELL ') + best.title + ' @ ' + fpx0(best.entry) + ' (' + best.grade + ')');
-            speakIct(`New ICT ${best.grade} setup. ${best.dir === 1 ? 'Buy' : 'Sell'} ${best.isLimit ? 'Limit' : 'Market'} ${best.title}. Entry ${fpx0(best.entry)}, Stop Loss ${fpx0(best.sl)}, Target ${fpx0(best.tp1)}.`, false);
+            const _sn = (typeof SYM !== 'undefined' && SYM.name) ? SYM.name : 'XAU/USD'; speakIct(`New ${best.dir === 1 ? 'Buy' : 'Sell'} ${best.isLimit ? 'Limit' : 'Market'} setup on ${symForSpeech(_sn)}. Entry, ${pxForSpeech(best.entry, _sn)}. Stop loss, ${pxForSpeech(best.sl, _sn)}. Target, ${pxForSpeech(best.tp1, _sn)}.`, false);
           }
           if (sGet('snd', false)) { try { if (typeof beep === 'function') beep(); } catch (e) {} }
         }
@@ -14626,7 +14701,7 @@ header.top{
       sSet('ict_voice', next);
       renderIctSignal(false);
       if (typeof toast === 'function') toast('🔊 ICT Voice Alert: ' + (next ? 'បើក ✓' : 'បិទ'));
-      if (next) speakIct('ICT Signal voice alert enabled.', true);
+      if (next) speakIct('Voice alert is ready. You will hear clear trade alerts.', true);
     };
     const stB = el.querySelector('#ict-start-btn');
     if (stB && top) stB.onclick = () => {
