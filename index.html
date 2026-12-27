@@ -13675,6 +13675,19 @@ header.top{
   try {
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.addEventListener && window.speechSynthesis.addEventListener('voiceschanged', () => { _cachedEnVoice = null; });
+      const _warmTts = () => {
+        try {
+          const sy = window.speechSynthesis;
+          pickClearEnVoice(sy);
+          const wu = new SpeechSynthesisUtterance('');
+          wu.volume = 0; wu.rate = 10;
+          sy.speak(wu);
+        } catch (e) {}
+        document.removeEventListener('pointerdown', _warmTts, true);
+        document.removeEventListener('touchstart', _warmTts, true);
+      };
+      document.addEventListener('pointerdown', _warmTts, true);
+      document.addEventListener('touchstart', _warmTts, true);
     }
   } catch (e) {}
 
@@ -13732,13 +13745,13 @@ header.top{
     try {
       const synth = window.speechSynthesis;
       if (_ictVoiceTimer) { clearTimeout(_ictVoiceTimer); _ictVoiceTimer = null; }
-      synth.cancel();
-      if (synth.resume) synth.resume();
+      if (synth.speaking || synth.pending) synth.cancel();
+      if (synth.paused && synth.resume) synth.resume();
       const u = new SpeechSynthesisUtterance(String(text));
       const enV = pickClearEnVoice(synth);
       if (enV) { u.voice = enV; u.lang = enV.lang || 'en-US'; }
       else { u.lang = 'en-US'; }
-      u.rate = 0.94;
+      u.rate = 0.96;
       u.pitch = 1.0;
       u.volume = 1.0;
       synth.speak(u);
@@ -13803,18 +13816,6 @@ header.top{
 
   function alertTG(kind, sig, note) {
     try {
-      if (window.__isAdmin && window.__sendVipSignalTG) {
-        const payload = {
-          dir: sig.dir, entry: sig.entry, sl: sig.sl, tp1: sig.tp1, tp2: sig.tp2,
-          trailSL: sig.trailSL, tp1Hit: sig.tp1Hit, exitPx: sig.exitPx, r: sig.r,
-          grade: sig.grade, conf: sig.score, tf: sig.tf, sym: sig.sym,
-          modeLbl: 'ICT · ' + sig.title, ts: sig.ts || sig.t || Date.now(), state: sig.state || ''
-        };
-        window.__sendVipSignalTG(kind, payload, note);
-      }
-    } catch (e) {}
-    if (typeof toast === 'function' && note) toast(note);
-    try {
       if (sig && isVoiceOn()) {
         const dirW = sig.dir === 1 ? 'Buy' : 'Sell';
         const ordW = sig.isLimit ? 'Limit' : 'Market';
@@ -13834,6 +13835,18 @@ header.top{
         if (sp) speakIct(sp, false);
       }
     } catch (e) {}
+    try {
+      if (window.__isAdmin && window.__sendVipSignalTG) {
+        const payload = {
+          dir: sig.dir, entry: sig.entry, sl: sig.sl, tp1: sig.tp1, tp2: sig.tp2,
+          trailSL: sig.trailSL, tp1Hit: sig.tp1Hit, exitPx: sig.exitPx, r: sig.r,
+          grade: sig.grade, conf: sig.score, tf: sig.tf, sym: sig.sym,
+          modeLbl: 'ICT · ' + sig.title, ts: sig.ts || sig.t || Date.now(), state: sig.state || ''
+        };
+        window.__sendVipSignalTG(kind, payload, note);
+      }
+    } catch (e) {}
+    if (typeof toast === 'function' && note) toast(note);
     if (sGet('snd', false)) {
       try { if (typeof beep === 'function') beep(); } catch (e) {}
     }
@@ -14674,7 +14687,17 @@ header.top{
       admVisB.disabled = false;
     };
     const sb = el.querySelector('#ict-scan-btn');
-    if (sb) sb.onclick = () => { renderIctSignal(true); if (typeof toast === 'function') toast('🏦 បានស្កេន ICT/SMC ទាំង 9 Models ✓'); };
+    if (sb) sb.onclick = () => {
+      renderIctSignal(true);
+      const _cur = (activeSig && activeSig.active) ? activeSig : (lastResult && lastResult.setups && lastResult.setups[0]);
+      if (_cur && isVoiceOn()) {
+        const _sn2 = (typeof SYM !== 'undefined' && SYM.name) ? SYM.name : 'XAU/USD';
+        const _dW = _cur.dir === 1 ? 'Buy' : 'Sell';
+        const _oW = _cur.isLimit ? 'Limit' : 'Market';
+        speakIct(`${_dW} ${_oW} ${symForSpeech(_sn2)}. Entry ${pxForSpeech(_cur.entry, _sn2)}, Stop loss ${pxForSpeech(_cur.sl, _sn2)}, Target ${pxForSpeech(_cur.tp1, _sn2)}.`, false);
+      }
+      if (typeof toast === 'function') toast('🏦 បានស្កេន ICT/SMC ទាំង 9 Models ✓');
+    };
     const rstB = el.querySelector('#ict-restart-btn');
     if (rstB) rstB.onclick = () => {
       if (activeSig && activeSig.official && !window.__isAdmin) { toast('⛔ Official Setup — មានតែ Admin ប៉ុណ្ណោះដែលអាច Restart បាន'); return; }
@@ -14701,9 +14724,9 @@ header.top{
     if (stB && top) stB.onclick = () => {
       const _liveT = (c[c.length - 1] && c[c.length - 1].t) ? c[c.length - 1].t : Date.now();
       activeSig = { ...top, sym: symN, tf: tfN, ts: Date.now(), entryBarT: _liveT, lastEvalT: _liveT, ttlBars: modelTTL(top.id), active: true, official: !!window.__isAdmin, state: top.isLimit ? 'PENDING' : 'ACTIVE', tp1Hit: false, trailSL: null };
+      alertTG('START', activeSig, '⚡ ចាប់យក ICT ' + activeSig.title + (activeSig.isLimit ? ' (PENDING Limit)' : ' (ACTIVE)'));
       sSet(actKey(), activeSig);
       syncActiveRemote(activeSig);
-      alertTG('START', activeSig, '⚡ ចាប់យក ICT ' + activeSig.title + (activeSig.isLimit ? ' (PENDING Limit)' : ' (ACTIVE)'));
       renderIctSignal(false);
     };
     const spB = el.querySelector('#ict-stop-btn');
