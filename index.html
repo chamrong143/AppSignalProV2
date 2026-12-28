@@ -15937,6 +15937,11 @@ header.top{
   <h3 style="font-size:14px;margin:16px 0 8px">ICT Confirmation Checklist</h3>
   <div id="gveB9Checks" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:7px;font-size:12px"><div>○ H1 directional bias</div><div>○ Liquidity sweep</div><div>○ MSS after sweep</div><div>○ Displacement</div><div>○ FVG entry zone</div><div>○ Premium / Discount context</div></div>
   <div id="gveB9Reasons" style="font-size:12px;line-height:1.6;margin-top:12px;color:var(--mut,#94a3b8)">No analysis has been run.</div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;margin:14px 0 8px">
+    <button id="gveB10Sync" type="button" style="border:0;border-radius:12px;padding:12px 16px;background:#d4af37;color:#111827;font-weight:800;cursor:pointer">↻ SYNC LIVE DATA · H1 / M15 / M5</button>
+    <span id="gveB10FeedStatus" style="align-self:center;font-size:12px;color:var(--mut,#94a3b8)">Data Feed: មិនទាន់ Sync</span>
+  </div>
+  <div style="font-size:11px;line-height:1.5;color:var(--mut,#94a3b8);margin:0 0 12px">B.10 Auto Data Bridge · ប្រើ Feed Provider ដែលបានជ្រើសក្នុង Settings។ Twelve Data = XAU/USD feed; Binance = XAUUSDT Perpetual ឬ PAXGUSDT proxy តាម endpoint ដែលអាចភ្ជាប់បាន។ ប្រភព Binance មិនមែន Spot XAU/USD ឬ COMEX GC ទេ។</div>
   <div style="font-size:10px;line-height:1.6;color:var(--mut,#94a3b8);margin-top:12px">Method limits: This is a transparent OHLC heuristic, not proof of institutional intent, real Bid/Ask Delta, COMEX Footprint, DOM, or broker liquidity. H1 bias uses a simple recent-close/swing comparison; MSS, FVG, displacement and dealing-range location use explicit candle rules. CSV timestamps must be chronological and consistently formatted. Verify all levels on the chart. This module does not place trades.</div>
 </section>
 
@@ -16042,10 +16047,54 @@ header.top{
    if(qualified)reasons.push('គ្រប់ Gate បានឆ្លងកាត់តាម OHLC heuristic; ត្រូវពិនិត្យ chart និង execution conditions');
    render({decision:qualified?s.dir:'WAIT',bias,score,summary:qualified?'Setup qualified តាម rule set បច្ចុប្បន្ន។ នេះមិនមែនជាការធានា ឬ live execution signal ទេ.':'Setup មិនទាន់ qualified។ ប្រើ WAIT រហូតដល់ Gate ទាំងអស់ឆ្លងកាត់។',checks,reasons,plan:qualified?{entry:s.entry,sl,tp1,tp2}:null});
  }
+ async function tdCandles(interval){
+   if(typeof window.getTDKey!=='function') throw new Error('Twelve Data API Key មិនមាន។');
+   const key=await window.getTDKey(); if(!key) throw new Error('មិនមាន Twelve Data API Key។');
+   const symbol=(typeof SYM!=='undefined'&&SYM.td)?SYM.td:'XAU/USD';
+   const url='https://api.twelvedata.com/time_series?symbol='+encodeURIComponent(symbol)+'&interval='+interval+'&timezone=UTC&outputsize=200&format=CSV&apikey='+encodeURIComponent(key);
+   const res=await fetch(url,{cache:'no-store'}); const txt=await res.text();
+   if(!res.ok||!txt.trim()||txt.trim()[0]==='{') throw new Error('Twelve Data '+interval+': '+txt.slice(0,160));
+   return parseCSV(txt);
+ }
+ async function binanceCandles(interval){
+   if(typeof bnPickEndpoint!=='function'||typeof bnJ!=='function') throw new Error('Binance adapter មិនមាន។');
+   await bnPickEndpoint();
+   const map={'1h':'1h','15min':'15m','5min':'5m'};
+   const rows=await bnJ('/klines?symbol='+encodeURIComponent(BN.sym)+'&interval='+map[interval]+'&limit=200');
+   if(!Array.isArray(rows)||rows.length<20) throw new Error('Binance '+interval+' data មិនគ្រប់គ្រាន់។');
+   return rows.map(r=>({time:new Date(+r[0]).toISOString(),open:+r[1],high:+r[2],low:+r[3],close:+r[4]}));
+ }
+ async function syncLive(){
+   const btn=$('gveB10Sync'), status=$('gveB10FeedStatus');
+   if(btn.disabled)return; btn.disabled=true; btn.textContent='SYNCING…'; status.textContent='កំពុងទាញ H1 / M15 / M5…';
+   const pref=typeof window.getFeedProvider==='function'?window.getFeedProvider():'auto';
+   let source=pref==='binance'?'Binance':'Twelve Data', data;
+   try{
+     if(pref==='binance'){
+       data=await Promise.all([binanceCandles('1h'),binanceCandles('15min'),binanceCandles('5min')]);
+     }else{
+       try{data=await Promise.all([tdCandles('1h'),tdCandles('15min'),tdCandles('5min')]);}
+       catch(tdErr){
+         if(pref!=='auto')throw tdErr;
+         data=await Promise.all([binanceCandles('1h'),binanceCandles('15min'),binanceCandles('5min')]); source='Binance fallback';
+       }
+     }
+     state.h1=data[0];state.m15=data[1];state.m5=data[2];
+     ['gveB9H1','gveB9M15','gveB9M5'].forEach(id=>{$(id).value='';});
+     status.textContent='✓ '+source+' · H1 '+data[0].length+' / M15 '+data[1].length+' / M5 '+data[2].length+' candles';
+     $('gveB9Summary').textContent='B.10 Data Sync OK · '+source+' · UTC · '+new Date().toLocaleString();
+     run();
+   }catch(e){
+     status.textContent='✕ Data unavailable';
+     $('gveB9Summary').textContent='Auto Sync failed: '+(e&&e.message?e.message:String(e))+' · សូមពិនិត្យ API Key / Feed Provider ឬប្រើ CSV។';
+     render({decision:'WAIT',bias:'—',score:0,summary:'Live data មិនអាចទាញបាន។ មិនប្រើទិន្នន័យក្លែងក្លាយ។',checks:[false,false,false,false,false,false],reasons:['Data unavailable',e&&e.message?e.message:'Feed error'],plan:null});
+   }finally{btn.disabled=false;btn.textContent='↻ SYNC LIVE DATA · H1 / M15 / M5';}
+ }
+ $('gveB10Sync').addEventListener('click',syncLive);
  ['gveB9H1','gveB9M15','gveB9M5'].forEach((id,i)=>$(id).addEventListener('change',()=>loadFile(id,['h1','m15','m5'][i])));
  $('gveB9Run').addEventListener('click',run);
  $('gveB9Clear').addEventListener('click',()=>{state.h1=state.m15=state.m5=state.result=null;['gveB9H1','gveB9M15','gveB9M5'].forEach(id=>$(id).value='');render({decision:'WAIT',bias:'—',score:0,summary:'Data cleared. Import CSV files to begin.',checks:[false,false,false,false,false,false],reasons:['No data loaded'],plan:null});});
- window.GVE_ENTRY_B9=Object.freeze({version:'B.9.0',run,getState:()=>({loaded:{H1:!!state.h1,M15:!!state.m15,M5:!!state.m5},result:state.result})});
+ window.GVE_ENTRY_B9=Object.freeze({version:'B.10.0',run,syncLive,getState:()=>({loaded:{H1:!!state.h1,M15:!!state.m15,M5:!!state.m5},result:state.result})});
 })();
 </script>
 
